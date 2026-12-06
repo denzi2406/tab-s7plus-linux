@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Eighth bring-up step for the Galaxy Tab S7+: stage 7 with the display clock
+ * controller fully registered (no protected-clocks), as needed by the msm
+ * display driver. dispcc-sm8250 keeps the firmware's display clock sources
+ * running at registration (no RCG parking); simpledrm keeps MDSS_GDSC on.
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage7.dts"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 8";
+};
+
+&dispcc {
+	/delete-property/ protected-clocks;
+};

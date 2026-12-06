@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Galaxy Tab S7+: Book Cover Keyboard on the pogo connector. The STM32L0
+ * pogo MCU at 0x2a on SE9 is powered (pogo_kbd_ldo_en, gpio70) only while a
+ * cover is attached (gpio43 high); it reports keys, touchpad and hall events
+ * on gpio31. NRST is gpio174; SWCLK (gpio172, firmware update only) is left
+ * alone. Keymap from the stock DT (linux,keymap1, EF-DT970), with the
+ * Samsung-only codes replaced by standard keys.
+ */
+
+#include <dt-bindings/input/input.h>
+
+/ {
+	/* "pogo_kbd_ldo_en" downstream */
+	vreg_pogo_3p3: regulator-pogo-3p3 {
+		compatible = "regulator-fixed";
+		regulator-name = "pogo_kbd_3p3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 70 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&pogo_ldo_en>;
+		pinctrl-names = "default";
+	};
+};
+
+&i2c9 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	keyboard@2a {
+		compatible = "samsung,gts7-pogo-kbd";
+		reg = <0x2a>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <31 IRQ_TYPE_LEVEL_LOW>;
+
+		vdd-supply = <&vreg_pogo_3p3>;
+		conn-gpios = <&tlmm 43 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 174 GPIO_ACTIVE_LOW>;
+
+		pinctrl-0 = <&pogo_int_default &pogo_conn_default &pogo_nrst_default>;
+		pinctrl-names = "default";
+
+		keypad,num-rows = <8>;
+		keypad,num-columns = <24>;
+		linux,keymap = <
+			MATRIX_KEY(0, 4, KEY_Z)
+			MATRIX_KEY(0, 5, KEY_102ND)
+			MATRIX_KEY(0, 7, KEY_V)
+			MATRIX_KEY(0, 8, KEY_M)
+			MATRIX_KEY(0, 9, KEY_DOWN)
+			MATRIX_KEY(0, 11, KEY_SPACE)
+			MATRIX_KEY(0, 12, KEY_UP)
+			MATRIX_KEY(0, 16, KEY_ESC)
+			MATRIX_KEY(0, 17, KEY_VOLUMEDOWN)
+			MATRIX_KEY(0, 22, KEY_ONSCREEN_KEYBOARD)
+			MATRIX_KEY(1, 2, KEY_FN)
+			MATRIX_KEY(1, 3, KEY_LEFTMETA)
+			MATRIX_KEY(1, 4, KEY_A)
+			MATRIX_KEY(1, 5, KEY_X)
+			MATRIX_KEY(1, 6, KEY_D)
+			MATRIX_KEY(1, 7, KEY_B)
+			MATRIX_KEY(1, 9, KEY_COMMA)
+			MATRIX_KEY(1, 10, KEY_DOT)
+			MATRIX_KEY(1, 11, KEY_SLASH)
+			MATRIX_KEY(1, 16, KEY_ALL_APPLICATIONS)
+			MATRIX_KEY(1, 17, KEY_VOLUMEUP)
+			MATRIX_KEY(1, 22, KEY_HOME)
+			MATRIX_KEY(2, 2, KEY_HANGEUL)
+			MATRIX_KEY(2, 4, KEY_Q)
+			MATRIX_KEY(2, 6, KEY_C)
+			MATRIX_KEY(2, 7, KEY_F)
+			MATRIX_KEY(2, 8, KEY_J)
+			MATRIX_KEY(2, 9, KEY_K)
+			MATRIX_KEY(2, 10, KEY_L)
+			MATRIX_KEY(2, 11, KEY_SEMICOLON)
+			MATRIX_KEY(2, 13, KEY_ENTER)
+			MATRIX_KEY(2, 16, KEY_APPSELECT)
+			MATRIX_KEY(2, 17, KEY_PREVIOUSSONG)
+			MATRIX_KEY(2, 22, KEY_PAGEUP)
+			MATRIX_KEY(3, 2, KEY_LEFTALT)
+			MATRIX_KEY(3, 4, KEY_TAB)
+			MATRIX_KEY(3, 5, KEY_W)
+			MATRIX_KEY(3, 6, KEY_E)
+			MATRIX_KEY(3, 7, KEY_G)
+			MATRIX_KEY(3, 8, KEY_H)
+			MATRIX_KEY(3, 9, KEY_I)
+			MATRIX_KEY(3, 10, KEY_APOSTROPHE)
+			MATRIX_KEY(3, 11, KEY_P)
+			MATRIX_KEY(3, 16, KEY_HOMEPAGE)
+			MATRIX_KEY(3, 17, KEY_PLAYPAUSE)
+			MATRIX_KEY(3, 22, KEY_PAGEDOWN)
+			MATRIX_KEY(4, 0, KEY_CAPSLOCK)
+			MATRIX_KEY(4, 1, KEY_RIGHTALT)
+			MATRIX_KEY(4, 4, KEY_1)
+			MATRIX_KEY(4, 5, KEY_2)
+			MATRIX_KEY(4, 6, KEY_3)
+			MATRIX_KEY(4, 7, KEY_R)
+			MATRIX_KEY(4, 8, KEY_U)
+			MATRIX_KEY(4, 9, KEY_8)
+			MATRIX_KEY(4, 10, KEY_O)
+			MATRIX_KEY(4, 11, KEY_0)
+			MATRIX_KEY(4, 15, KEY_BACKSLASH)
+			MATRIX_KEY(4, 16, KEY_BRIGHTNESSDOWN)
+			MATRIX_KEY(4, 17, KEY_NEXTSONG)
+			MATRIX_KEY(4, 22, KEY_END)
+			MATRIX_KEY(5, 1, KEY_LEFTCTRL)
+			MATRIX_KEY(5, 3, KEY_RIGHT)
+			MATRIX_KEY(5, 4, KEY_GRAVE)
+			MATRIX_KEY(5, 5, KEY_F4)
+			MATRIX_KEY(5, 6, KEY_F7)
+			MATRIX_KEY(5, 7, KEY_T)
+			MATRIX_KEY(5, 8, KEY_Y)
+			MATRIX_KEY(5, 9, KEY_F10)
+			MATRIX_KEY(5, 10, KEY_LEFTBRACE)
+			MATRIX_KEY(5, 11, KEY_BACKSPACE)
+			MATRIX_KEY(5, 13, KEY_MINUS)
+			MATRIX_KEY(5, 15, KEY_RIGHTBRACE)
+			MATRIX_KEY(5, 16, KEY_BRIGHTNESSUP)
+			MATRIX_KEY(5, 17, KEY_CONTROLPANEL)
+			MATRIX_KEY(5, 21, KEY_SWITCHVIDEOMODE)
+			MATRIX_KEY(6, 0, KEY_RIGHTSHIFT)
+			MATRIX_KEY(6, 1, KEY_LEFT)
+			MATRIX_KEY(6, 4, KEY_F1)
+			MATRIX_KEY(6, 5, KEY_F3)
+			MATRIX_KEY(6, 6, KEY_F6)
+			MATRIX_KEY(6, 7, KEY_4)
+			MATRIX_KEY(6, 8, KEY_7)
+			MATRIX_KEY(6, 9, KEY_F9)
+			MATRIX_KEY(6, 10, KEY_9)
+			MATRIX_KEY(6, 11, KEY_F12)
+			MATRIX_KEY(6, 12, KEY_N)
+			MATRIX_KEY(6, 16, KEY_LEFTMETA)
+			MATRIX_KEY(6, 17, KEY_DELETE)
+			MATRIX_KEY(7, 0, KEY_LEFTSHIFT)
+			MATRIX_KEY(7, 1, KEY_SEARCH)
+			MATRIX_KEY(7, 3, KEY_S)
+			MATRIX_KEY(7, 4, KEY_ESC)
+			MATRIX_KEY(7, 5, KEY_F2)
+			MATRIX_KEY(7, 6, KEY_F5)
+			MATRIX_KEY(7, 7, KEY_5)
+			MATRIX_KEY(7, 8, KEY_6)
+			MATRIX_KEY(7, 9, KEY_F8)
+			MATRIX_KEY(7, 10, KEY_EQUAL)
+			MATRIX_KEY(7, 11, KEY_F11)
+			MATRIX_KEY(7, 13, KEY_SYSRQ)
+			MATRIX_KEY(7, 14, KEY_DELETE)
+			MATRIX_KEY(7, 16, KEY_MUTE)
+			MATRIX_KEY(7, 17, KEY_TOUCHPAD_OFF)
+			MATRIX_KEY(7, 18, KEY_TOUCHPAD_ON)
+		>;
+	};
+};
+
+&tlmm {
+	pogo_int_default: pogo-int-default-state {
+		pins = "gpio31";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	pogo_conn_default: pogo-conn-default-state {
+		pins = "gpio43";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pogo_ldo_en: pogo-ldo-en-state {
+		pins = "gpio70";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pogo_nrst_default: pogo-nrst-default-state {
+		pins = "gpio174";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};

@@ -1,0 +1,16 @@
+# Galaxy Tab S7+: locally patched builds over Arch package files
+# (/usr/local/sbin/gts7-local-guard)
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = libssc
+Target = libcamera
+Target = libcamera-ipa
+Target = ksystemstats
+
+[Action]
+Description = Galaxy Tab S7+: checking locally patched builds...
+When = PreTransaction
+Exec = /usr/local/sbin/gts7-local-guard pre
+NeedsTargets

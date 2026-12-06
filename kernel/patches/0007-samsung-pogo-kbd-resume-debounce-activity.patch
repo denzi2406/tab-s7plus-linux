@@ -1,0 +1,208 @@
+Subject: [PATCH] Input: samsung-pogo-kbd: no I2C before resume, debounce the connect line, activity counter
+
+--- a/drivers/input/keyboard/samsung-pogo-kbd.c
++++ b/drivers/input/keyboard/samsung-pogo-kbd.c
+@@ -74,6 +74,7 @@
+ 
+ #define POGO_HELLO_TIMEOUT_MS	2000
+ #define POGO_MAX_ERRORS		10
++#define POGO_CONN_DEBOUNCE_MS	300
+ 
+ struct pogo_kbd {
+ 	struct i2c_client *client;
+@@ -94,6 +95,10 @@
+ 	bool irq_on;
+ 	bool irq_wake;
+ 	bool attached;
++	bool suspended;			/* system sleep: no I2C until our resume */
++	bool irq_deferred;		/* IRQ disabled until our resume */
++	bool conn_drop;			/* conn low, waiting whether it stays */
++	unsigned long activity;		/* see activity_show() */
+ 	unsigned int errors;
+ 	int hall;
+ 
+@@ -225,6 +230,8 @@
+ 		if (row >= pogo->rows || col >= pogo->cols)
+ 			continue;
+ 		code = MATRIX_SCAN_CODE(row, col, pogo->row_shift);
++		if (press)
++			pogo->activity++;
+ 		__assign_bit(code, pogo->key_state, press);
+ 		input_event(pogo->kbd, EV_MSC, MSC_SCAN, code);
+ 		input_report_key(pogo->kbd, pogo->keycodes[code], press);
+@@ -264,6 +271,8 @@
+ 		return;
+ 
+ 	status = get_unaligned_le16(data);
++	if (status & (POGO_TP_PT_EXIST | POGO_TP_BUTTON_EVENT))
++		pogo->activity++;
+ 	if (status & POGO_TP_BUTTON_EVENT)
+ 		pogo->tp_button = data[3] & POGO_TP_BUTTON_DOWN;
+ 
+@@ -464,6 +473,7 @@
+ 			dev_err(dev, "failed to register touchpad: %d\n", ret);
+ 	}
+ 	pogo->attached = true;
++	pogo->activity++;
+ 	pogo_report_cover(pogo);
+ }
+ 
+@@ -481,6 +491,22 @@
+ 	if (!pogo->powered)
+ 		goto out;
+ 
++	/*
++	 * A wake by the cover runs this thread as soon as the IRQs are back in
++	 * the resume, before the I2C controller is: the transfers failed and
++	 * the MCU got reset (2026-11-28). Leave the event pending until our
++	 * resume, and abort a suspend that is still under way. Waiting here
++	 * instead would block the suspend in synchronize_irq().
++	 */
++	if (pogo->suspended) {
++		if (!pogo->irq_deferred) {
++			disable_irq_nosync(irq);
++			pogo->irq_deferred = true;
++		}
++		pm_wakeup_hard_event(dev);
++		goto out;
++	}
++
+ 	ret = pogo_send_header(pogo, POGO_EP_MCU, 0);
+ 	if (ret)
+ 		goto err;
+@@ -529,6 +555,8 @@
+ 		pogo_release_touch(pogo);
+ 		if (event[0] != pogo->hall)
+ 			dev_info(dev, "hall %u\n", event[0]);
++		if (event[0] == POGO_HALL_OPEN && pogo->hall != POGO_HALL_OPEN)
++			pogo->activity++;
+ 		pogo->hall = event[0];
+ 		pogo_report_cover(pogo);
+ 		break;
+@@ -598,10 +626,28 @@
+ 
+ 	mutex_lock(&pogo->lock);
+ 	dev_dbg(&pogo->client->dev, "conn %d, powered %d\n", conn, pogo->powered);
+-	if (conn && !pogo->powered)
+-		pogo_power_on(pogo);
+-	else if (!conn && pogo->powered)
+-		pogo_off_locked(pogo);
++	/* our resume runs this again */
++	if (pogo->suspended)
++		goto out;
++	if (conn) {
++		pogo->conn_drop = false;
++		if (!pogo->powered)
++			pogo_power_on(pogo);
++	} else if (pogo->powered) {
++		/*
++		 * The line drops for a moment now and then in suspend (no
++		 * bias, as on stock): only a cover that stays away is gone.
++		 */
++		if (pogo->conn_drop) {
++			pogo->conn_drop = false;
++			pogo_off_locked(pogo);
++		} else {
++			pogo->conn_drop = true;
++			mod_delayed_work(system_wq, &pogo->conn_work,
++					 msecs_to_jiffies(POGO_CONN_DEBOUNCE_MS));
++		}
++	}
++out:
+ 	mutex_unlock(&pogo->lock);
+ }
+ 
+@@ -611,7 +657,7 @@
+ 
+ 	mutex_lock(&pogo->lock);
+ 	/* Like stock: power off again, the next connect edge retries */
+-	if (pogo->powered && !pogo->attached &&
++	if (!pogo->suspended && pogo->powered && !pogo->attached &&
+ 	    !time_before(jiffies, pogo->hello_deadline)) {
+ 		dev_warn(&pogo->client->dev, "no response from the cover\n");
+ 		pogo_off_locked(pogo);
+@@ -726,12 +772,14 @@
+ static int pogo_suspend(struct device *dev)
+ {
+ 	struct pogo_kbd *pogo = dev_get_drvdata(dev);
++	bool wake = device_may_wakeup(dev);
+ 
+-	if (!device_may_wakeup(dev))
+-		return 0;
+-	enable_irq_wake(pogo->conn_irq);
++	if (wake)
++		enable_irq_wake(pogo->conn_irq);
+ 	mutex_lock(&pogo->lock);
+-	pogo->irq_wake = pogo->attached && !enable_irq_wake(pogo->client->irq);
++	pogo->suspended = true;
++	pogo->irq_wake = wake && pogo->attached &&
++			 !enable_irq_wake(pogo->client->irq);
+ 	mutex_unlock(&pogo->lock);
+ 	return 0;
+ }
+@@ -740,14 +788,18 @@
+ {
+ 	struct pogo_kbd *pogo = dev_get_drvdata(dev);
+ 
+-	if (device_may_wakeup(dev)) {
++	if (device_may_wakeup(dev))
+ 		disable_irq_wake(pogo->conn_irq);
+-		mutex_lock(&pogo->lock);
+-		if (pogo->irq_wake)
+-			disable_irq_wake(pogo->client->irq);
+-		pogo->irq_wake = false;
+-		mutex_unlock(&pogo->lock);
++	mutex_lock(&pogo->lock);
++	if (pogo->irq_wake)
++		disable_irq_wake(pogo->client->irq);
++	pogo->irq_wake = false;
++	pogo->suspended = false;
++	if (pogo->irq_deferred) {
++		pogo->irq_deferred = false;
++		enable_irq(pogo->client->irq);
+ 	}
++	mutex_unlock(&pogo->lock);
+ 	/* The cover may have been removed or attached while asleep */
+ 	mod_delayed_work(system_wq, &pogo->conn_work, 0);
+ 	return 0;
+@@ -755,6 +807,32 @@
+ 
+ static DEFINE_SIMPLE_DEV_PM_OPS(pogo_pm_ops, pogo_suspend, pogo_resume);
+ 
++/*
++ * User activity on the cover, to tell a wake by the user from the rest of
++ * what its IRQs wake the system for (keys pressed through the closed cover,
++ * hall reports, MCU noise, the connect line dropping): key presses, touches
++ * and clicks, the cover opened or attached.
++ */
++static ssize_t activity_show(struct device *dev, struct device_attribute *attr,
++			     char *buf)
++{
++	struct pogo_kbd *pogo = dev_get_drvdata(dev);
++	unsigned long n;
++
++	mutex_lock(&pogo->lock);
++	n = pogo->activity;
++	mutex_unlock(&pogo->lock);
++
++	return sysfs_emit(buf, "%lu\n", n);
++}
++static DEVICE_ATTR_RO(activity);
++
++static struct attribute *pogo_attrs[] = {
++	&dev_attr_activity.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(pogo);
++
+ static const struct of_device_id pogo_of_match[] = {
+ 	{ .compatible = "samsung,gts7-pogo-kbd" },
+ 	{ }
+@@ -766,6 +844,7 @@
+ 		.name = "samsung-pogo-kbd",
+ 		.of_match_table = pogo_of_match,
+ 		.pm = pm_sleep_ptr(&pogo_pm_ops),
++		.dev_groups = pogo_groups,
+ 	},
+ 	.probe = pogo_probe,
+ };

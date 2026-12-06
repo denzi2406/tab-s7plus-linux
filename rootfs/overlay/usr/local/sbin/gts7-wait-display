@@ -1,0 +1,13 @@
+#!/bin/sh
+# Galaxy Tab S7+: wait (up to 20 s) for the msm display driver's DRM device,
+# so KWin does not start on the boot framebuffer (simpledrm), which msm
+# removes when it binds.
+for i in $(seq 1 40); do
+	for d in /sys/class/drm/card*; do
+		drv=$(readlink -f "$d/device/driver" 2>/dev/null)
+		[ "${drv##*/}" = msm_dpu ] && exit 0
+	done
+	sleep 0.5
+done
+echo "gts7-wait-display: no msm display after 20 s, starting anyway" >&2
+exit 0

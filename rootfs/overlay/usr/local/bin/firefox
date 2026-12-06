@@ -1,0 +1,8 @@
+#!/bin/sh
+# Galaxy Tab S7+: Firefox with an FFmpeg whose V4L2 decoders hand out DRM
+# PRIME frames (LibreELEC v4l2-drmprime patch, /opt/ffmpeg-v4l2drm), the only
+# format Firefox's V4L2 path accepts: H.264/HEVC are then decoded by the iris
+# hardware decoder. Only Firefox loads it; the system FFmpeg is unchanged.
+LD_LIBRARY_PATH=/opt/ffmpeg-v4l2drm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export LD_LIBRARY_PATH
+exec /usr/lib/firefox/firefox "$@"

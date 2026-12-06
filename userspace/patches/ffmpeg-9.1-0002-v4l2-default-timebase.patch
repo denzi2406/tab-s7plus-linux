@@ -1,0 +1,17 @@
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -61,7 +61,13 @@
+ 
+     if (s->avctx->pkt_timebase.num)
+         return s->avctx->pkt_timebase;
+-    return s->avctx->time_base;
++    if (s->avctx->time_base.num && s->avctx->time_base.den)
++        return s->avctx->time_base;
++    /*
++     * Neither is set (Firefox, which passes microseconds): without a time
++     * base every frame came out with AV_NOPTS_VALUE.
++     */
++    return AV_TIME_BASE_Q;
+ }
+ 
+ static inline void v4l2_set_pts(V4L2Buffer *out, int64_t pts)

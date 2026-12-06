@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Thirteenth bring-up step for the Galaxy Tab S7+: stage 12 plus the microSD
+ * slot.
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage12.dts"
+#include "sm8250-samsung-gts7xlwifi-sdcard.dtsi"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 13";
+};

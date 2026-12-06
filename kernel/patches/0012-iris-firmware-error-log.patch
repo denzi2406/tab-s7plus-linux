@@ -1,0 +1,104 @@
+From: gts7 bring-up
+Subject: [PATCH] media: iris: firmware error log on; say why an instance stopped
+
+SM8250 (VPU2, HFI gen1), VP9 4K from YouTube: every few seconds the
+firmware failed a bitstream buffer with HFI_ERR_SESSION_UNSUPPORTED_STREAM
+and the instance was dead (both queues errored, poll() EPOLLERR, nothing in
+the kernel log). With the firmware's debug log enabled its reason shows:
+"VenusParseVPNFrmHdr: HW polling reached max iterations" - and with the
+error log on, the firmware recovers from that instead of failing the
+stream (10 of 10 runs clean against nearly all failing; clock floor at
+444 MHz did not help).
+
+- send HFI_PROPERTY_SYS_DEBUG_CONFIG (error + fatal, queue mode) after
+  SYS_INIT, level via the fw_debug module parameter (0: not sent)
+- print firmware log lines readably (dynamic debug, "fw: ...")
+- dev_err() when the firmware rejects a buffer as unsupported stream
+
+---
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c	2026-11-29 13:06:19.083750779 +0100
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c	2026-11-29 13:06:19.086013271 +0100
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <linux/module.h>
+ #include "iris_hfi_gen1.h"
+ #include "iris_hfi_gen1_defines.h"
+ #include "iris_instance.h"
+@@ -30,15 +31,43 @@
+ 	}
+ }
+ 
++/*
++ * Firmware log level (HFI_DEBUG_MSG_*, into the debug queue; shown with
++ * dynamic debug). Error + fatal by default: on SM8250 the VP9 decoder's
++ * frame header parser gives up when its hardware polling runs out ("HW
++ * polling reached max iterations") and fails the stream - with the error
++ * log on, the firmware recovers instead (YouTube 4K VP9: 10 of 10 runs
++ * clean against nearly all failing).
++ */
++static uint fw_debug = 0x18;
++module_param(fw_debug, uint, 0444);
++MODULE_PARM_DESC(fw_debug, "firmware log level mask (0x08 error, 0x10 fatal, 0x04 high)");
++
+ static int iris_hfi_gen1_sys_init(struct iris_core *core)
+ {
+ 	struct hfi_sys_init_pkt sys_init_pkt;
++	struct {
++		struct hfi_pkt_hdr hdr;
++		u32 num_properties;
++		u32 data[3];	/* property, config, mode */
++	} dbg;
++	int ret;
+ 
+ 	sys_init_pkt.hdr.size = sizeof(sys_init_pkt);
+ 	sys_init_pkt.hdr.pkt_type = HFI_CMD_SYS_INIT;
+ 	sys_init_pkt.arch_type = HFI_VIDEO_ARCH_OX;
+ 
+-	return iris_hfi_queue_cmd_write_locked(core, &sys_init_pkt, sys_init_pkt.hdr.size);
++	ret = iris_hfi_queue_cmd_write_locked(core, &sys_init_pkt, sys_init_pkt.hdr.size);
++	if (ret || !fw_debug)
++		return ret;
++	/* firmware log into the debug queue (venus: HFI_PROPERTY_SYS_DEBUG_CONFIG) */
++	dbg.hdr.size = sizeof(dbg);
++	dbg.hdr.pkt_type = HFI_CMD_SYS_SET_PROPERTY;
++	dbg.num_properties = 1;
++	dbg.data[0] = 0x1;		/* HFI_PROPERTY_SYS_DEBUG_CONFIG */
++	dbg.data[1] = fw_debug;		/* HFI_DEBUG_MSG_* mask */
++	dbg.data[2] = 0x1;		/* HFI_DEBUG_MODE_QUEUE */
++	return iris_hfi_queue_cmd_write_locked(core, &dbg, sizeof(dbg));
+ }
+ 
+ static int iris_hfi_gen1_sys_image_version(struct iris_core *core)
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c	2026-11-29 13:06:19.088264720 +0100
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c	2026-11-29 13:06:19.090643918 +0100
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+  */
+ 
++#include <linux/string.h>
+ #include <linux/bitfield.h>
+ #include <media/v4l2-mem2mem.h>
+ 
+@@ -363,6 +364,9 @@
+ 		goto error;
+ 
+ 	if (pkt->shdr.error_type == HFI_ERR_SESSION_UNSUPPORTED_STREAM) {
++		/* the instance is unusable from here on: say why */
++		dev_err(inst->core->dev, "firmware: unsupported stream (input buffer %u)\n",
++			pkt->input_tag);
+ 		buf->flags = V4L2_BUF_FLAG_ERROR;
+ 		iris_vb2_queue_error(inst);
+ 		iris_inst_change_state(inst, IRIS_INST_ERROR);
+@@ -700,7 +704,9 @@
+ 			struct hfi_msg_sys_debug_pkt *pkt =
+ 				(struct hfi_msg_sys_debug_pkt *)packet;
+ 
+-			dev_dbg(core->dev, "%s", pkt->msg_data);
++			/* the firmware's lines start with a newline */
++			dev_dbg(core->dev, "fw: %.*s", (int)pkt->msg_size,
++				skip_spaces((char *)pkt->msg_data));
+ 		}
+ 	}
+ }

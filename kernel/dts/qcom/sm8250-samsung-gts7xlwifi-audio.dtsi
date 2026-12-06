@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Galaxy Tab S7+ speaker audio: four CS35L41 smart amps with Samsung's
+ * Protection firmware on i2c11, fed by the ADSP over Primary TDM RX
+ * (4 x 32-bit slots at 48 kHz, as in the stock DT and mixer_paths.xml).
+ *
+ * Amp mapping from the stock DT (cs35l41_xx symbols, cirrus,mfd-suffix):
+ *   0x40 RR "_r"    0x41 RL ""    0x42 FR "_br"    0x43 FL "_b"
+ * The stock right-channel-amp marking (0x40, 0x42) is for portrait. For the
+ * landscape desktop (camera on top), checked by ear on 2026-10-19: left side
+ * = 0x43 + 0x40, right side = 0x41 + 0x42. Left amps play TDM slot 0, the
+ * amps marked cirrus,right-channel-amp slot 1.
+ *
+ * The protected-speaker behaviour (factory calibration, CSPL mailbox, stock
+ * boost) lives in the patched cs35l41 codec (r8q-arch patch 0011, extended
+ * to this board); do not use these nodes with the unmodified driver.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+
+/*
+ * ADSP carveout as in the stock DT: the Samsung image spans 44 MiB
+ * (0x2c00000) and is loaded at 0x8a700000. The union of the reserved ranges
+ * stays the same as in sm8250.dtsi (0x8a100000..0x90500000).
+ */
+/delete-node/ &spss_mem;
+/delete-node/ &cdsp_secure_heap;
+
+&adsp_mem {
+	reg = <0x0 0x8a100000 0x0 0x600000>;
+};
+
+/ {
+	reserved-memory {
+		gts7_adsp_mem: memory@8a700000 {
+			reg = <0x0 0x8a700000 0x0 0x2c00000>;
+			no-map;
+		};
+
+		memory@8d300000 {
+			reg = <0x0 0x8d300000 0x0 0x100000>;
+			no-map;
+		};
+
+		/* stock pil_npu_region */
+		memory@8d400000 {
+			reg = <0x0 0x8d400000 0x0 0x500000>;
+			no-map;
+		};
+
+		/*
+		 * Stock pil_video_region: Samsung moved the video firmware
+		 * here from the reference 0x86e00000 (video_mem, left
+		 * reserved: stock keeps that range in its removed_region).
+		 */
+		gts7_video_mem: memory@8d900000 {
+			reg = <0x0 0x8d900000 0x0 0x500000>;
+			no-map;
+		};
+
+		/* stock pil_cvp, pil_cdsp, pil_camera, wlan/ipa/gpu fw ... */
+		memory@8de00000 {
+			reg = <0x0 0x8de00000 0x0 0x2700000>;
+			no-map;
+		};
+	};
+
+	/* Stock "dummy_vreg": VA/VP come from always-on board rails. */
+	cs35l41_vreg: regulator-cs35l41 {
+		compatible = "regulator-fixed";
+		regulator-name = "cs35l41-dummy";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&adsp {
+	memory-region = <&gts7_adsp_mem>;
+	firmware-name = "qcom/sm8250/Samsung/gts7xlwifi/adsp.mbn";
+	status = "okay";
+};
+
+&tlmm {
+	cs35l41_i2c11_sleep: cs35l41-i2c11-sleep-state {
+		pins = "gpio60", "gpio61";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	/* Stock cs35l41_gpio_default: shared INTB (84) and /RST (69). */
+	cs35l41_gpio_default: cs35l41-gpio-default-state {
+		pins = "gpio84", "gpio69";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	/* Stock pri_tdm_*_active: data1 (gpio140) is the output to the amps. */
+	pri_tdm_active: pri-tdm-active-state {
+		clk-pins {
+			pins = "gpio138";
+			function = "mi2s0_sck";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		din-pins {
+			pins = "gpio139";
+			function = "mi2s0_data0";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		dout-pins {
+			pins = "gpio140";
+			function = "mi2s0_data1";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		sync-pins {
+			pins = "gpio141";
+			function = "mi2s0_ws";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+/* QUP wrapper 1 hosts i2c11 (FIFO mode, see i2c_qcom_geni.r8q_force_fifo). */
+&qupv3_id_1 {
+	status = "okay";
+};
+
+/*
+ * All four amps list the reset line: the first one to probe owns and
+ * releases it, the others see -EBUSY and treat it as shared (mainline
+ * cs35l41 behaviour). The stock DT names it on 0x43 only.
+ */
+&i2c11 {
+	clock-frequency = <1000000>;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&qup_i2c11_default>, <&cs35l41_gpio_default>;
+	pinctrl-1 = <&cs35l41_i2c11_sleep>, <&cs35l41_gpio_default>;
+	status = "okay";
+
+	cs35l41_rr: amplifier@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		#sound-dai-cells = <1>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <84 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&cs35l41_vreg>;
+		VP-supply = <&cs35l41_vreg>;
+		sound-name-prefix = "RR";
+
+		samsung,factory-cal-name = "gts7xl/cs35l41-rr.cal";
+		cirrus,r8q-stock-boost;
+		cirrus,boost-peak-milliamp = <4100>;
+		/* stock VPBR: 5 ms release, 10 ms wait, 2.5 us attack, 1 dB steps,
+		   max attenuation 2, threshold 2.687 V */
+		samsung,vpbr-cfg = <0x5206>;
+		cirrus,dsp-part-name = "cs35l40-spk";
+		cirrus,use-fsync-errata;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+
+		cirrus,fixed-hw-params {
+			cirrus,fixed-width = <32>;
+		};
+	};
+
+	cs35l41_rl: amplifier@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		#sound-dai-cells = <1>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <84 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&cs35l41_vreg>;
+		VP-supply = <&cs35l41_vreg>;
+		sound-name-prefix = "RL";
+
+		cirrus,right-channel-amp;
+		samsung,factory-cal-name = "gts7xl/cs35l41-rl.cal";
+		cirrus,r8q-stock-boost;
+		cirrus,boost-peak-milliamp = <4100>;
+		/* stock VPBR: 5 ms release, 10 ms wait, 2.5 us attack, 1 dB steps,
+		   max attenuation 2, threshold 2.687 V */
+		samsung,vpbr-cfg = <0x5206>;
+		cirrus,dsp-part-name = "cs35l40-spk";
+		cirrus,use-fsync-errata;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+
+		cirrus,fixed-hw-params {
+			cirrus,fixed-width = <32>;
+		};
+	};
+
+	cs35l41_fr: amplifier@42 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x42>;
+		#sound-dai-cells = <1>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <84 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&cs35l41_vreg>;
+		VP-supply = <&cs35l41_vreg>;
+		sound-name-prefix = "FR";
+
+		cirrus,right-channel-amp;
+		samsung,factory-cal-name = "gts7xl/cs35l41-fr.cal";
+		cirrus,r8q-stock-boost;
+		cirrus,boost-peak-milliamp = <4100>;
+		/* stock VPBR: 5 ms release, 10 ms wait, 2.5 us attack, 1 dB steps,
+		   max attenuation 2, threshold 2.687 V */
+		samsung,vpbr-cfg = <0x5206>;
+		cirrus,dsp-part-name = "cs35l40-spk";
+		cirrus,use-fsync-errata;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+
+		cirrus,fixed-hw-params {
+			cirrus,fixed-width = <32>;
+		};
+	};
+
+	cs35l41_fl: amplifier@43 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x43>;
+		#sound-dai-cells = <1>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <84 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&cs35l41_vreg>;
+		VP-supply = <&cs35l41_vreg>;
+		sound-name-prefix = "FL";
+
+		samsung,factory-cal-name = "gts7xl/cs35l41-fl.cal";
+		cirrus,r8q-stock-boost;
+		cirrus,boost-peak-milliamp = <4100>;
+		/* stock VPBR: 5 ms release, 10 ms wait, 2.5 us attack, 1 dB steps,
+		   max attenuation 2, threshold 2.687 V */
+		samsung,vpbr-cfg = <0x5206>;
+		cirrus,dsp-part-name = "cs35l40-spk";
+		cirrus,use-fsync-errata;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+
+		cirrus,fixed-hw-params {
+			cirrus,fixed-width = <32>;
+		};
+	};
+};
+
+/* Playback-only front end for the speaker card. */
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		direction = <Q6ASM_DAI_RX>;
+	};
+};
+
+/* Stock qcom,msm-dai-tdm-pri-rx / tdm-pri-rx-0 settings (port 0x9000). */
+&q6afedai {
+	dai@24 {
+		reg = <PRIMARY_TDM_RX_0>;
+		qcom,tdm-sync-mode = <0>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <0>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
+	};
+};
+
+&sound {
+	compatible = "samsung,gts7xl-cs35l41-sndcard";
+	model = "Galaxy Tab S7+ Speakers";
+	pinctrl-names = "default";
+	pinctrl-0 = <&pri_tdm_active>;
+
+	widgets = "Speaker", "Speakers";
+	audio-routing =
+		"Speakers", "FL SPK",
+		"Speakers", "FR SPK",
+		"Speakers", "RL SPK",
+		"Speakers", "RR SPK";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	primary-tdm-dai-link {
+		link-name = "Primary TDM Speakers";
+
+		cpu {
+			sound-dai = <&q6afedai PRIMARY_TDM_RX_0>;
+		};
+
+		codec {
+			sound-dai = <&cs35l41_fl 0>, <&cs35l41_fr 0>,
+				    <&cs35l41_rl 0>, <&cs35l41_rr 0>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+};
+#include "sm8250-samsung-gts7xlwifi-microphones.dtsi"

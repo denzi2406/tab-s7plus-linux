@@ -1,0 +1,208 @@
+From: Galaxy Tab S7+ bring-up
+Subject: [PATCH 0017] drm/msm/dpu: keep other CRTCs off the panel's LM_0/1 and CTL_0
+
+On the Galaxy Tab S7+ the DSI panel (CRTC 0, pinned by dpu_pin_dsi_crtc in
+kernel #64) runs in command mode with DSC on LM_0/LM_1, PINGPONG_0/1,
+DSC_0/1 and CTL_0. The command-mode encoder disable never calls
+dpu_encoder_helper_phys_cleanup(), so PP_DSC_MODE, the DSC blocks and
+CTL_0's DSC_ACTIVE/INTF_ACTIVE stay programmed while MDSS keeps power
+(the dock keeps mdss_gdsc on). A DP output enabled in the same commit that
+disables the panel (KDE "external only" from "internal only", Fn+DeX) was
+handed exactly those blocks, fed its stream into DSC and underran every
+frame: the monitor showed the blue INTF underflow colour.
+
+The resource manager now skips LM_0/1 (with their PINGPONG/DSPP) and CTL_0
+for every CRTC other than CRTC 0 while other blocks are free, and falls
+back to the normal search otherwise. Controlled by msm.dpu_pin_dsi_crtc.
+
+Verified 2026-12-02 on kernel #64 + this msm.ko: internal only -> external
+only (kscreen-doctor, Fn+DeX, and cover close) gives DP LM_2/3 + CTL_1,
+0 underruns, normal picture.
+---
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -1225,6 +1225,8 @@
+ 		DPU_ERROR("rm init failed: %d\n", rc);
+ 		goto err_pm_put;
+ 	}
++	/* gts7: DP must not inherit the panel's DSC-configured blocks */
++	dpu_kms->rm.pin_dsi_blks = dpu_pin_dsi_crtc;
+ 
+ 	dpu_kms->hw_mdp = dpu_hw_mdptop_init(dev,
+ 					     dpu_kms->catalog->mdp,
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+@@ -350,28 +350,48 @@
+ 	return true;
+ }
+ 
++/*
++ * Galaxy Tab S7+: the DSI panel (CRTC 0, see dpu_pin_dsi_crtc) uses LM_0/LM_1
++ * with PINGPONG_0/1 + DSC_0/1 and CTL_0. Its command-mode disable never runs
++ * dpu_encoder_helper_phys_cleanup(), so PP_DSC_MODE, the DSC blocks and
++ * CTL_0's DSC_ACTIVE/INTF_ACTIVE stay programmed while MDSS keeps power. A DP
++ * output enabled in the same commit that disables the panel (KDE "external
++ * screen only") was handed exactly those blocks and fed its stream into DSC:
++ * every frame underran and the monitor showed the blue underflow colour
++ * (2026-12-02). Other CRTCs therefore skip these blocks while others are free.
++ */
++#define GTS7_DSI_NUM_LM		2
++#define GTS7_DSI_CTL		0
++
+ static int _dpu_rm_reserve_lms(struct dpu_rm *rm,
+ 			       struct dpu_global_state *global_state,
+ 			       uint32_t crtc_id,
+-			       struct msm_display_topology *topology)
++			       struct msm_display_topology *topology,
++			       bool avoid_dsi_blks)
+ 
+ {
+ 	int lm_idx[MAX_BLOCKS];
+ 	int pp_idx[MAX_BLOCKS];
+ 	int dspp_idx[MAX_BLOCKS] = {0};
+-	int i, lm_count = 0;
++	int i, lm_count;
+ 
+ 	if (!topology->num_lm) {
+ 		DPU_ERROR("zero LMs in topology\n");
+ 		return -EINVAL;
+ 	}
+ 
++retry:
++	lm_count = 0;
++
+ 	/* Find a primary mixer */
+ 	for (i = 0; i < ARRAY_SIZE(rm->mixer_blks) &&
+ 			lm_count < topology->num_lm; i++) {
+ 		if (!rm->mixer_blks[i])
+ 			continue;
+ 
++		if (avoid_dsi_blks && i < GTS7_DSI_NUM_LM)
++			continue;
++
+ 		/*
+ 		 * Reset lm_count to an even index. This will drop the previous
+ 		 * primary mixer if failed to find its peer.
+@@ -398,6 +418,9 @@
+ 			if (!rm->mixer_blks[j])
+ 				continue;
+ 
++			if (avoid_dsi_blks && j < GTS7_DSI_NUM_LM)
++				continue;
++
+ 			if (!_dpu_rm_check_lm_and_get_connected_blks(rm,
+ 					global_state, crtc_id, j,
+ 					&pp_idx[lm_count], &dspp_idx[lm_count],
+@@ -411,6 +434,10 @@
+ 	}
+ 
+ 	if (lm_count != topology->num_lm) {
++		if (avoid_dsi_blks) {
++			avoid_dsi_blks = false;
++			goto retry;
++		}
+ 		DPU_DEBUG("unable to find appropriate mixers\n");
+ 		return -ENAVAIL;
+ 	}
+@@ -432,10 +459,11 @@
+ 		struct dpu_rm *rm,
+ 		struct dpu_global_state *global_state,
+ 		uint32_t crtc_id,
+-		const struct msm_display_topology *top)
++		const struct msm_display_topology *top,
++		bool avoid_dsi_blks)
+ {
+ 	int ctl_idx[MAX_BLOCKS];
+-	int i = 0, j, num_ctls;
++	int i, j, num_ctls;
+ 	bool needs_split_display;
+ 
+ 	if (rm->has_legacy_ctls) {
+@@ -452,6 +480,8 @@
+ 		needs_split_display = false;
+ 	}
+ 
++retry:
++	i = 0;
+ 	for (j = 0; j < ARRAY_SIZE(rm->ctl_blks); j++) {
+ 		const struct dpu_hw_ctl *ctl;
+ 		unsigned long features;
+@@ -459,6 +489,8 @@
+ 
+ 		if (!rm->ctl_blks[j])
+ 			continue;
++		if (avoid_dsi_blks && j == GTS7_DSI_CTL)
++			continue;
+ 		if (reserved_by_other(global_state->ctl_to_crtc_id, j, crtc_id))
+ 			continue;
+ 
+@@ -479,8 +511,13 @@
+ 
+ 	}
+ 
+-	if (i != num_ctls)
++	if (i != num_ctls) {
++		if (avoid_dsi_blks) {
++			avoid_dsi_blks = false;
++			goto retry;
++		}
+ 		return -ENAVAIL;
++	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(ctl_idx) && i < num_ctls; i++) {
+ 		global_state->ctl_to_crtc_id[ctl_idx[i]] = crtc_id;
+@@ -669,11 +706,13 @@
+ 		struct dpu_rm *rm,
+ 		struct dpu_global_state *global_state,
+ 		uint32_t crtc_id,
+-		struct msm_display_topology *topology)
++		struct msm_display_topology *topology,
++		bool avoid_dsi_blks)
+ {
+ 	int ret;
+ 
+-	ret = _dpu_rm_reserve_lms(rm, global_state, crtc_id, topology);
++	ret = _dpu_rm_reserve_lms(rm, global_state, crtc_id, topology,
++				  avoid_dsi_blks);
+ 	if (ret) {
+ 		DPU_ERROR("unable to find appropriate mixers\n");
+ 		return ret;
+@@ -687,7 +726,7 @@
+ 	}
+ 
+ 	ret = _dpu_rm_reserve_ctls(rm, global_state, crtc_id,
+-			topology);
++			topology, avoid_dsi_blks);
+ 	if (ret) {
+ 		DPU_ERROR("unable to find appropriate CTL\n");
+ 		return ret;
+@@ -778,7 +817,9 @@
+ 		      topology->num_lm, topology->num_dsc,
+ 		      topology->num_intf);
+ 
+-	ret = _dpu_rm_make_reservation(rm, global_state, crtc->base.id, topology);
++	ret = _dpu_rm_make_reservation(rm, global_state, crtc->base.id, topology,
++				       rm->pin_dsi_blks &&
++				       drm_crtc_index(crtc) != 0);
+ 	if (ret)
+ 		DPU_ERROR("failed to reserve hw resources: %d\n", ret);
+ 
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
+@@ -25,6 +25,8 @@
+  * @hw_sspp: array of sspp hardware resources
+  * @cdm_blk: cdm hardware resource
+  * @has_legacy_ctls: DPU uses pre-ACTIVE CTL blocks.
++ * @pin_dsi_blks: keep CRTCs other than CRTC 0 off LM_0/LM_1 (with their
++ *	PINGPONG/DSPP) and CTL_0 while other blocks are free (gts7).
+  */
+ struct dpu_rm {
+ 	struct dpu_hw_blk *pingpong_blks[PINGPONG_MAX - PINGPONG_0];
+@@ -39,6 +41,7 @@
+ 	struct dpu_hw_sspp *hw_sspp[SSPP_MAX - SSPP_NONE];
+ 	struct dpu_hw_blk *cdm_blk;
+ 	bool has_legacy_ctls;
++	bool pin_dsi_blks;
+ };
+ 
+ struct dpu_rm_sspp_requirements {

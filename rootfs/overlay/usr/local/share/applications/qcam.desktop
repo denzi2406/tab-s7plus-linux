@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Camera (qcam)
+Comment=libcamera test camera: live view, save frames
+Exec=qcam
+Icon=camera-photo
+Categories=AudioVideo;Video;

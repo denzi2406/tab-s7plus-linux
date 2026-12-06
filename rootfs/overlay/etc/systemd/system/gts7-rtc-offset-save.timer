@@ -1,0 +1,9 @@
+[Unit]
+Description=Galaxy Tab S7+: save the RTC offset every 30 min
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,56 @@
+#!/bin/sh
+# Galaxy Tab S7+: second half of gts7-darkwake. Suspend again unless the user
+# shows up meanwhile (gts7-wakeirqs.sh user_activity, checked every 0.25 s);
+# then wake up right away.
+#
+#   gts7-resuspend       after an RTC wake: suspend once the wakeup events in
+#                        progress are done (the battery check), 2..10 s
+#   gts7-resuspend net   after a Wi-Fi wake: suspend after 5 s, once no SSH
+#                        session is open (or being set up) any more. A pushed
+#                        message is handled within a second; more traffic
+#                        wakes the system again (2026-12-01, was 60 s: with
+#                        Tailscale's keepalives the tablet would hardly sleep)
+. /usr/local/lib/gts7-wakeirqs.sh
+[ -e $WAKE_STATE.dark ] || exit 0
+
+wake() {	# wake <why>
+	[ -e $WAKE_STATE.dark ] || exit 0
+	wake_up
+	echo "$(date +%T) $1, waking up" >> /run/gts7-darkwake.log
+	exit 0
+}
+
+watch() {	# watch <0.25 s ticks>: wait, unless the user shows up
+	local i=0
+	while [ $i -lt $1 ]; do
+		[ -e $WAKE_STATE.dark ] || exit 0
+		user_activity "$(cat $WAKE_STATE.dark)" "$(wake_snapshot)" &&
+			wake "user activity during dark wake"
+		sleep 0.25
+		i=$((i + 1))
+	done
+}
+
+if [ "$1" = net ]; then
+	watch 20
+	while [ -n "$(ss -Htn state established state syn-recv '( sport = :22 )')" ]; do
+		watch 120
+	done
+else
+	# reading wakeup_count blocks while a wakeup event is in progress
+	timeout 10 cat /sys/power/wakeup_count > /dev/null 2>&1 &
+	busy=$!
+	watch 8
+	while kill -0 $busy 2>/dev/null; do
+		watch 1
+	done
+fi
+[ -e $WAKE_STATE.dark ] || exit 0
+wowlan_rearm	# WoWLAN: stay connected through the next suspend
+n=$(cat /sys/power/suspend_stats/success)
+systemctl suspend && exit 0
+# refused: fine if another suspend request came first
+sleep 2
+[ "$(cat /sys/power/suspend_stats/success)" != "$n" ] && exit 0
+[ "$(systemctl show -P ActiveState systemd-suspend.service)" = activating ] && exit 0
+wake "re-suspend refused"

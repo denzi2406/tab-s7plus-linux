@@ -1,0 +1,33 @@
+libssc: log the send error before handing it to the task
+
+g_task_return_error() takes the GError; g_clear_object() then drops the
+last task reference and frees it, so error->message was read after free.
+iio-sensor-proxy crashed in strlen from sensor_close_ready when a sensor
+disable request failed (twice on 2026-11-27).
+
+--- a/src/libssc-sensor.c
++++ b/src/libssc-sensor.c
+@@ -106,9 +106,10 @@
+ 	GError *error = NULL;
+ 
+ 	if (!ssc_client_send_finish (self, result, &error)) {
++		/* the task owns the error once returned and frees it with itself */
++		g_debug ("Sensor disable request failed: %s", error->message);
+ 		g_task_return_error (task, error);
+ 		g_clear_object (&task);
+-		g_debug ("Sensor disable request failed: %s", error->message);
+ 		return;
+ 	}
+ 
+@@ -168,9 +169,10 @@
+ 	GError *error = NULL;
+ 
+ 	if (!ssc_client_send_finish (self, result, &error)) {
++		/* the task owns the error once returned and frees it with itself */
++		g_debug ("Sensor enable request failed: %s", error->message);
+ 		g_task_return_error (task, error);
+ 		g_clear_object (&task);
+-		g_debug ("Sensor enable request failed: %s", error->message);
+ 		return;
+ 	}
+ 

@@ -1,0 +1,8 @@
+# Default settings for gpsd.
+# Galaxy Tab S7+: built-in GPS via gts7-nmea-hub (NMEA over TCP). Without -n
+# gpsd opens it only while a client is connected, so the receiver runs on
+# demand.
+START_DAEMON="true"
+GPSD_OPTIONS=""
+DEVICES="tcp://127.0.0.1:10110"
+USBAUTO="true"

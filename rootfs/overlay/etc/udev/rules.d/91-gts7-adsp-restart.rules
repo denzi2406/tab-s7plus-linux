@@ -1,0 +1,10 @@
+# Galaxy Tab S7+: the ADSP's q6afe clock controller goes away when the ADSP
+# stops (crash recovery, shutdown) and comes back with it. After a restart
+# the LPASS audio drivers have to be bound again (gts7-audio-rebind); at boot
+# nothing is bound to it yet.
+ACTION=="unbind", SUBSYSTEM=="platform", KERNEL=="*:apr:service@4:clock-controller", \
+	RUN+="/usr/bin/touch /run/gts7-adsp-restart"
+ACTION=="bind", SUBSYSTEM=="platform", KERNEL=="*:apr:service@4:clock-controller", \
+	TEST=="/run/gts7-adsp-restart", \
+	RUN+="/usr/bin/rm -f /run/gts7-adsp-restart", \
+	RUN+="/usr/bin/systemd-run --no-block --quiet --collect --on-active=3 --unit=gts7-audio-rebind /usr/local/sbin/gts7-audio-rebind"

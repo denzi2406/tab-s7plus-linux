@@ -1,0 +1,13 @@
+[Unit]
+Description=Galaxy Tab S7+: fall back to the previous kernel/DTB if a test boot is not confirmed
+Documentation=file:/usr/local/sbin/gts7-trial
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/gts7-trial check
+
+[Install]
+WantedBy=sysinit.target

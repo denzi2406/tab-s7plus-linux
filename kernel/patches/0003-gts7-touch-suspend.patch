@@ -1,0 +1,43 @@
+Galaxy Tab S7+ (gts7xlwifi): fts5cu56a touch, mask the IRQ across system suspend
+
+Without PM callbacks the threaded IRQ handler kept reading over the already
+suspended GENI I2C controller during s2idle ("error turning SE resources:
+-13", ~2000 times per suspend, overrunning the kernel log). The controller
+stays powered; no vendor sleep command is sent.
+
+--- a/drivers/input/touchscreen/fts5cu56a.c	2026-10-20 13:30:55.074309250 +0200
++++ b/drivers/input/touchscreen/fts5cu56a.c	2026-10-20 13:30:55.036103237 +0200
+@@ -332,6 +332,25 @@
+ 	regulator_bulk_disable(ARRAY_SIZE(ts->supplies), ts->supplies);
+ }
+ 
++/*
++ * Keep the controller powered (no vendor sleep command is known to be safe)
++ * but stop handling its interrupt: otherwise the threaded handler keeps
++ * reading over an already suspended I2C controller.
++ */
++static int fts5_suspend(struct device *dev)
++{
++	disable_irq(to_i2c_client(dev)->irq);
++	return 0;
++}
++
++static int fts5_resume(struct device *dev)
++{
++	enable_irq(to_i2c_client(dev)->irq);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(fts5_pm_ops, fts5_suspend, fts5_resume);
++
+ static const struct of_device_id fts5_of_match[] = {
+ 	{ .compatible = "samsung,fts5cu56a", .data = &fts5cu56a_variant },
+ 	{ .compatible = "samsung,fts1ba90a", .data = &fts1ba90a_variant },
+@@ -350,6 +369,7 @@
+ 	.driver = {
+ 		.name = "fts5cu56a",
+ 		.of_match_table = fts5_of_match,
++		.pm = pm_sleep_ptr(&fts5_pm_ops),
+ 	},
+ 	.probe = fts5_probe,
+ 	.remove = fts5_remove,

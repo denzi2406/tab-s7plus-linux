@@ -1,0 +1,12 @@
+[Unit]
+Description=Close idle sound devices before the system sleeps (Tab S7+)
+Before=sleep.target
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '. /usr/local/lib/gts7-wakeirqs.sh; audio_idle'
+TimeoutStartSec=10
+
+[Install]
+WantedBy=sleep.target

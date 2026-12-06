@@ -1,0 +1,96 @@
+#!/bin/bash
+# Galaxy Tab S7+: measure battery drain in normal standby.
+#
+# The tablet goes to sleep the normal way (systemctl suspend), so every
+# system-sleep hook runs as in daily use: Wi-Fi unloaded, Bluetooth, sensors
+# and input off, CPU deep idle for the suspend (gts7-deepidle), dark wakes for
+# the battery checks (gts7-darkwake, gts7-resuspend). An RTC alarm wakes it
+# (dark) when the time is up; the result is logged and the tablet sleeps on.
+# Waking the tablet earlier (power key, cover) ends the measurement there.
+# Needs USB/charger unplugged; stops when one is plugged in.
+# Result: /var/log/gts7-standby/measure-*.log, and a notification.
+#
+# usage: gts7-standby-measure [minutes]   (default 60)
+
+MIN=${1:-60}
+D=/var/log/gts7-standby
+mkdir -p "$D"
+LOG=$D/measure-$(date +%Y%m%d-%H%M).log
+FG=/sys/class/power_supply/max77705-fuelgauge/fg_data
+PS=/sys/class/power_supply
+DARK=/sys/module/panel_samsung_amsa24vu01/parameters/dark
+OK=/sys/power/suspend_stats/success
+AOSD=/sys/kernel/debug/qcom_stats/aosd
+
+log() { echo "$(date +%T) $*" >> "$LOG"; sync; }
+
+. /usr/local/lib/gts7-user.sh
+notify() { gts7_as_user notify-send -u critical "Standby measurement" "$1" 2>/dev/null; }
+
+plugged() { [ "$(cat $PS/usb/online)" = 1 ] || [ "$(cat $PS/ac/online)" = 1 ]; }
+
+# Fuel gauge coulomb counter QH:QL in uAh (QH LSB = 2.5 mAh with the 2 mOhm shunt)
+charge() {
+	local h l v
+	h=$(grep -i '^0x4d:' $FG | cut -f2)
+	l=$(grep -i '^0x4e:' $FG | cut -f2)
+	v=$(( (h << 16) | l ))
+	(( v >= 1 << 31 )) && v=$(( v - (1 << 32) ))
+	echo $(( v * 2500 / 65536 ))
+}
+
+aosd() { grep Count $AOSD 2>/dev/null | cut -d' ' -f2; }
+
+# the panel is lit only after a wake by the user (dark wakes keep it dark)
+user_woke() {
+	if [ -e $DARK ]; then [ "$(cat $DARK)" = N ]; else [ "$(cat $PS/../backlight/ae94000.dsi.0/bl_power 2>/dev/null)" = 0 ]; fi
+}
+
+if plugged; then
+	notify "Unplug the USB cable or charger first, then start again."
+	exit 0
+fi
+
+notify "Starts in 20 s: the tablet goes to normal standby for ${MIN} min. Waking it earlier ends the measurement."
+log "start, $MIN min, battery $(cat $PS/battery/capacity)%"
+sleep 20
+if plugged; then
+	log "plugged in, not started"
+	exit 0
+fi
+
+q0=$(charge) t0=$(date +%s) s0=$(cat $OK) a0=$(aosd)
+end=$(( t0 + MIN * 60 ))
+log "counter $q0 uAh, $s0 suspends so far"
+rtcwake -m no -t $end > /dev/null 2>&1	# the dark wake at the end
+systemctl suspend
+
+# wait until the suspend has happened (the hooks take a few seconds)
+for i in $(seq 1 60); do
+	[ "$(cat $OK)" -gt "$s0" ] && break
+	sleep 1
+done
+if [ "$(cat $OK)" -eq "$s0" ]; then
+	rtcwake -m disable > /dev/null 2>&1
+	log "the tablet did not go to sleep within 60 s, stopped"
+	notify "The tablet did not go to sleep (an app blocking standby?). Measurement stopped."
+	exit 1
+fi
+
+# runs only while the tablet is awake (dark wakes included): short steps, so
+# that even a short dark wake is enough to notice the end
+why=time
+while (( $(date +%s) < end )); do
+	plugged && { why="plugged in"; break; }
+	user_woke && { why="woken by the user"; break; }
+	sleep 1
+done
+q1=$(charge) t1=$(date +%s) s1=$(cat $OK) a1=$(aosd)
+[ "$why" = time ] || rtcwake -m disable > /dev/null 2>&1
+
+used=$(( q0 - q1 )); secs=$(( t1 - t0 ))
+ma=$(( used * 36 / secs / 10 ))
+res="${ma} mA over $((secs / 60)) min ($why), $((s1 - s0)) suspend(s), SoC sleep (AOSS) $(( ${a1:-0} - ${a0:-0} ))x"
+log "end ($why), counter $q1 uAh, $secs s, used $used uAh"
+log "done: $res, battery $(cat $PS/battery/capacity)%"
+notify "Result: $res. Details: $LOG"

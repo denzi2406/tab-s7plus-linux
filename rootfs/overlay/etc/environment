@@ -1,0 +1,7 @@
+#
+# This file is parsed by pam_env module
+#
+# Syntax: simple "KEY=VAL" pairs on separate lines
+#
+# gts7: no DDC/CI probing of I2C buses (i2c-0 is the MAX77705 charger bus)
+POWERDEVIL_NO_DDCUTIL=1

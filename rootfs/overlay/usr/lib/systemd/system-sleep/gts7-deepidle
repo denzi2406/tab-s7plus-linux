@@ -1,0 +1,18 @@
+#!/bin/sh
+# Galaxy Tab S7+: CPU deep idle (PSCI rail power collapse + cluster llcc-off)
+# for the suspend. Only that state lets s2idle freeze the tick and flush the
+# RPMh sleep votes, i.e. reach SoC sleep (XO off, CX collapse, DDR self
+# refresh). While awake the state stays as configured (gts7-cpuidle.conf).
+S=/run/gts7-deepidle-awake
+case "$1" in
+pre)
+	cat /sys/devices/system/cpu/cpu0/cpuidle/state1/disable > $S
+	for f in /sys/devices/system/cpu/cpu*/cpuidle/state1/disable; do echo 0 > $f; done
+	;;
+post)
+	[ -e $S ] || exit 0
+	for f in /sys/devices/system/cpu/cpu*/cpuidle/state1/disable; do cat $S > $f; done
+	rm -f $S
+	;;
+esac
+exit 0

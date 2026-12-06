@@ -1,0 +1,45 @@
+diff --git a/src/libssc-sensor-light.c b/src/libssc-sensor-light.c
+index e0bd99a..a5c92ac 100644
+--- a/src/libssc-sensor-light.c
++++ b/src/libssc-sensor-light.c
+@@ -268,13 +268,19 @@ ssc_sensor_light_new_finish (GAsyncResult *result, GError **error)
+ void
+ ssc_sensor_light_new (GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
+ {
++	/*
++	 * Some vendors register their light sensor under another data type
++	 * (Samsung Galaxy Tab S7+: "ambient_light_v").
++	 */
++	const gchar *data_type = g_getenv ("LIBSSC_LIGHT_DATA_TYPE");
++
+ 	g_async_initable_new_async (
+ 			SSC_TYPE_SENSOR_LIGHT,
+ 			G_PRIORITY_DEFAULT,
+ 			cancellable,
+ 			callback,
+ 			user_data,
+-			SSC_SENSOR_DATA_TYPE, "ambient_light",
++			SSC_SENSOR_DATA_TYPE, data_type ? data_type : "ambient_light",
+ 			NULL);
+ }
+ 
+diff --git a/src/libssc-sensor.c b/src/libssc-sensor.c
+index 2cf686f..07f7b89 100644
+--- a/src/libssc-sensor.c
++++ b/src/libssc-sensor.c
+@@ -201,6 +201,15 @@ sensor_open (SSCSensor *self, GCancellable *cancellable, GAsyncReadyCallback cal
+ 
+ 	g_info ("Enabling sensor (%" G_GUINT64_FORMAT " %" G_GUINT64_FORMAT ") in '%s' mode", priv->uid_high, priv->uid_low, priv->stream_type == SSC_STREAM_TYPE_CONTINUOUS? "continuous" : "on-change");
+ 
++	/*
++	 * Test switch: stream any sensor at LIBSSC_FORCE_RATE Hz (some vendor
++	 * sensors advertise on-change but only report when streamed).
++	 */
++	if (g_getenv ("LIBSSC_FORCE_RATE")) {
++		priv->stream_type = SSC_STREAM_TYPE_CONTINUOUS;
++		priv->sample_rate = g_ascii_strtod (g_getenv ("LIBSSC_FORCE_RATE"), NULL);
++	}
++
+ 	/*
+ 	 * Sensors which support continuous streaming need a sample rate,
+ 	 * on-change sensors do not have a message payload

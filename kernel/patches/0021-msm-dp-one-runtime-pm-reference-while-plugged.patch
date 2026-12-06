@@ -1,0 +1,143 @@
+From: Galaxy Tab S7+ bring-up
+Subject: [PATCH 0021] drm/msm/dp: hold exactly one runtime-PM reference while plugged
+
+msm_dp_hpd_plug_handle() takes a runtime-PM reference and keeps it as the
+"plugged" reference, msm_dp_bridge_detect() takes one and keeps it whenever
+it finds the sink, and msm_dp_hpd_unplug_handle() drops a single one. Every
+repeated "connected" notification and every connector probe while a sink is
+plugged therefore leaks a reference: on the Tab S7+ each reprobe of the
+docked DP-1 (echo detect > /sys/class/drm/card1-DP-1/status) raised the
+usage count of ae90000.displayport-controller by 2 (rpm trace events), and
+it was 27 after 70 minutes with a monitor on the dock. After unplug the DP
+controller, and with it its parent MDSS, can then never runtime-suspend
+again until reboot (system sleep was unaffected: pm_runtime_force_suspend()
+ignores the count).
+
+Keep the plugged reference in one helper that takes it only on the
+unplugged -> plugged transition and drops it only on the reverse; plug and
+detect always drop the reference of their own call.
+---
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -400,6 +400,33 @@
+ 	return 0;
+ }
+ 
++/*
++ * A plugged sink keeps the controller runtime-active through exactly one
++ * runtime-PM reference, taken and dropped only here. The callers hold their
++ * own reference around the call (so pm_runtime_get_noresume() is enough).
++ * Before, msm_dp_hpd_plug_handle() and msm_dp_bridge_detect() each kept the
++ * reference of their call whenever the sink was plugged: every repeated
++ * "connected" notification and every connector probe leaked one, unplug
++ * dropped only one, and the DP controller (and with it MDSS) never runtime
++ * suspended again after the first monitor.
++ */
++static void msm_dp_display_set_plugged(struct msm_dp_display_private *dp,
++				       bool plugged)
++{
++	struct device *dev = &dp->msm_dp_display.pdev->dev;
++
++	lockdep_assert_held(&dp->plugged_lock);
++
++	if (dp->plugged == plugged)
++		return;
++
++	if (plugged)
++		pm_runtime_get_noresume(dev);
++	else
++		pm_runtime_put_sync(dev);
++	dp->plugged = plugged;
++}
++
+ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
+ {
+ 	int ret;
+@@ -427,7 +454,8 @@
+ 			dp->msm_dp_display.connector_type,
+ 			dp->link->sink_count);
+ 
+-	dp->plugged = true;
++	msm_dp_display_set_plugged(dp, true);
++	pm_runtime_put(&pdev->dev);
+ 
+ 	return ret;
+ };
+@@ -448,8 +476,6 @@
+ 
+ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
+ {
+-	struct platform_device *pdev = dp->msm_dp_display.pdev;
+-
+ 	dp->panel->video_test = false;
+ 
+ 	msm_dp_aux_enable_xfers(dp->aux, false);
+@@ -487,10 +513,7 @@
+ 			dp->msm_dp_display.connector_type,
+ 			dp->link->sink_count);
+ 
+-	if (dp->plugged) {
+-		pm_runtime_put_sync(&pdev->dev);
+-		dp->plugged = false;
+-	}
++	msm_dp_display_set_plugged(dp, false);
+ 
+ 	return 0;
+ }
+@@ -917,26 +940,26 @@
+ 	DRM_DEBUG_DP("aux link status: %x\n", ret);
+ 	if (!priv->plugged && !ret) {
+ 		DRM_DEBUG_DP("aux not connected\n");
+-		priv->plugged = false;
++		msm_dp_display_set_plugged(priv, false);
+ 		goto end;
+ 	}
+ 
+ 	ret = drm_dp_read_dpcd_caps(priv->aux, dpcd);
+ 	if (ret) {
+ 		DRM_DEBUG_DP("failed to read caps\n");
+-		priv->plugged = false;
++		msm_dp_display_set_plugged(priv, false);
+ 		goto end;
+ 	}
+ 
+ 	ret = drm_dp_read_desc(priv->aux, &desc, drm_dp_is_branch(dpcd));
+ 	if (ret) {
+ 		DRM_DEBUG_DP("failed to read desc\n");
+-		priv->plugged = false;
++		msm_dp_display_set_plugged(priv, false);
+ 		goto end;
+ 	}
+ 
+ 	status = connector_status_connected;
+-	priv->plugged = true;
++	msm_dp_display_set_plugged(priv, true);
+ 
+ 	if (drm_dp_read_sink_count_cap(connector, dpcd, &desc)) {
+ 		int sink_count = drm_dp_read_sink_count(priv->aux);
+@@ -949,18 +972,16 @@
+ 
+ end:
+ 	/*
+-	 * If we detected the DPRX, leave the controller on so that it doesn't
+-	 * lose the state.
++	 * If we detected the DPRX, the plugged reference leaves the controller
++	 * on so that it doesn't lose the state.
+ 	 */
+-	if (!priv->plugged) {
+-		if (phy_deinit) {
+-			msm_dp_aux_enable_xfers(priv->aux, false);
+-			msm_dp_display_host_phy_exit(priv);
+-		}
+-
+-		pm_runtime_put_sync(&dp->pdev->dev);
++	if (!priv->plugged && phy_deinit) {
++		msm_dp_aux_enable_xfers(priv->aux, false);
++		msm_dp_display_host_phy_exit(priv);
+ 	}
+ 
++	pm_runtime_put_sync(&dp->pdev->dev);
++
+ 	return status;
+ }
+ 

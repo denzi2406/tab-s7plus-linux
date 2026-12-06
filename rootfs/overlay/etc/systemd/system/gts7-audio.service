@@ -1,0 +1,15 @@
+[Unit]
+Description=Galaxy Tab S7+: ADSP and CS35L41 speaker path (protected, factory-calibrated)
+Documentation=file:/usr/local/sbin/gts7-audio-start
+After=systemd-modules-load.service local-fs.target
+Before=display-manager.service
+# A failure only costs sound; the desktop starts anyway.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/gts7-audio-start
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

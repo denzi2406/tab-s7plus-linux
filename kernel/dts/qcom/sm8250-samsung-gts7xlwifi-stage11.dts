@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Eleventh bring-up step for the Galaxy Tab S7+: stage 10 plus the sensor DSP
+ * (SLPI) for the accelerometer and the light sensor.
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage10.dts"
+#include "sm8250-samsung-gts7xlwifi-sensors.dtsi"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 11";
+};

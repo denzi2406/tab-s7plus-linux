@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Third bring-up step for the Galaxy Tab S7+: stage 2 (framebuffer, keys,
+ * UFS, USB, MAX77705 bus, touch, S Pen) plus the Adreno 650 and its GMU.
+ * msm stays a module and is loaded by hand with
+ *   separate_gpu_kms=1 r8q_zap_dyn=1 r8q_zap_secvid=0
+ * as on the Galaxy S20 FE (r8q-arch): the zap shader must be loaded into a
+ * dynamically allocated buffer, since Samsung's TZ resets the SoC when PAS
+ * authentication uses the 0x8681a000 carveout.
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage2.dts"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 3";
+};
+
+&gmu {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};

@@ -1,0 +1,28 @@
+#!/bin/bash
+# Galaxy Tab S7+: network watchdog for remote work. Runs only while
+# gts7-keepawake.service (remote work) is active. If the default gateway does
+# not answer for 3 min, Wi-Fi is reloaded (ath11k, rfkill, NetworkManager);
+# after 10 min offline the tablet reboots, so remote access always comes back.
+WLAN=wlp1s0
+down=0
+while sleep 60; do
+	systemctl is-active -q gts7-keepawake.service || { down=0; continue; }
+	gw=$(ip -4 route show default | awk '{print $3; exit}')
+	if [ -n "$gw" ] && ping -c1 -W3 "$gw" >/dev/null 2>&1; then
+		down=0
+		continue
+	fi
+	down=$((down + 1))
+	logger -t gts7-netwatch "network down for ${down} min"
+	if [ $down -eq 3 ] || [ $down -eq 6 ]; then
+		logger -t gts7-netwatch "reloading Wi-Fi"
+		rfkill unblock wlan
+		modprobe ath11k_pci
+		nmcli radio wifi on
+		nmcli device connect $WLAN
+	elif [ $down -ge 10 ]; then
+		logger -t gts7-netwatch "still offline, rebooting"
+		sync
+		systemctl reboot
+	fi
+done

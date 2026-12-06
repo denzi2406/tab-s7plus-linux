@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy Tab S7+ stage 14: stage 13 with the DMIC clock at 2.4 MHz instead of
+ * Samsung's 600 kHz. Stock uses 600 kHz on the VA macro for low-power voice
+ * wake-up (16 kHz capture); for 48 kHz recordings it leaves the DMICs' shaped
+ * quantisation noise in the band (hiss, mostly above 8 kHz; measured
+ * 2026-11-30: -22.7 dBFS RMS in silence).
+ */
+#include "sm8250-samsung-gts7xlwifi-stage13.dts"
+
+&vamacro {
+	qcom,dmic-sample-rate = <2400000>;
+};

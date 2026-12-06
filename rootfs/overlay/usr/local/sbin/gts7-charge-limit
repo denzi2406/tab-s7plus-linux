@@ -1,0 +1,13 @@
+#!/bin/sh
+# Galaxy Tab S7+: stop charging at 80 % to preserve the battery, recharge at
+# 75 % (Samsung's batt_full_capacity behind the standard
+# charge_control_*_threshold, which KDE's power settings can change at
+# runtime). Not a udev rule: on the "add" event the power supply core still
+# refuses writes (-ENODEV until registration has finished).
+B=/sys/class/power_supply/battery
+for i in $(seq 60); do
+	[ -w $B/charge_control_end_threshold ] && break
+	sleep 1
+done
+echo 75 > $B/charge_control_start_threshold && echo 80 > $B/charge_control_end_threshold &&
+	echo "charge limit $(cat $B/charge_control_end_threshold) %, recharge at $(cat $B/charge_control_start_threshold) %"

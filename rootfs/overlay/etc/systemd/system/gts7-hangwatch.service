@@ -1,0 +1,11 @@
+[Unit]
+Description=Galaxy Tab S7+: log load/clock/temperature and catch lost CPU cores
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/local/sbin/gts7-hangwatch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

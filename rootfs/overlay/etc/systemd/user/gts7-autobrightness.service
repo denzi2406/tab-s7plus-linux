@@ -1,0 +1,12 @@
+[Unit]
+Description=Galaxy Tab S7+ automatic screen brightness (ambient light sensor)
+PartOf=graphical-session.target
+After=graphical-session.target plasma-powerdevil.service
+
+[Service]
+ExecStart=/usr/local/bin/gts7-autobrightness
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

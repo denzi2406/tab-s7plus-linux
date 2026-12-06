@@ -1,0 +1,21 @@
+#!/bin/bash
+# Galaxy Tab S7+ (mainline): keep every CPU out of the idle loop during heavy work.
+#
+# Under load (package builds, Flatpak installs) a core can enter idle and never come back:
+#   rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:   4-...0: (1 GPs behind) ...
+#   Sending NMI ... these CPUs still haven't responded
+# Disabling the deep PSCI state (tmpfiles gts7-cpuidle.conf) is not enough; the Galaxy
+# S20 FE port (r8q-arch, same SoC and firmware) lost cores in plain WFI as well.
+# A SCHED_IDLE spinner per core only runs when the core would otherwise idle, so real
+# work keeps the full CPU while the idle loop is never entered. Costs power and heat:
+# start it around heavy work only.
+set -u
+pids=()
+cleanup() { [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2>/dev/null; exit 0; }
+trap cleanup EXIT INT TERM
+for ((c = 0; c < $(nproc); c++)); do
+	chrt --idle 0 taskset -c "$c" bash -c "while :; do :; done" &
+	pids+=($!)
+done
+echo "gts7-noidle: ${#pids[@]} SCHED_IDLE spinners pinned"
+wait

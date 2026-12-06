@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Galaxy Tab S7+ cameras (bring-up).
+ *
+ * Sensor types come from the stock vendor sensor modules (camera ID = the
+ * stock cam-sensor cell-index): 0 rear wide Samsung S5K3M5 (13 MP),
+ * 1 front Samsung S5K4HA (8 MP), 2 rear ultra-wide Samsung S5K5E9 (5 MP).
+ * Drivers: s5k3m5 (with Samsung tables) for the rear wide camera, s5k-gts7
+ * for front and ultra-wide, dw9807-vcm (dw9808 data) for the rear autofocus.
+ *
+ * Stock wiring: rear wide on CCI0 master 0 (slave 0x5a = 0x2d), CSIPHY0,
+ * MCLK0 (gpio94), XSHUTDOWN gpio73. Supplies are GPIO-switched module LDOs:
+ * gpio39 rear "cam_vana" (also the autofocus "cam_vaf"), gpio37 "cam_vio"
+ * shared by all modules. MCLK runs at the stock 19.2 MHz: at that rate the
+ * s5k3m5 driver uses Samsung's own register tables (full sensor firmware
+ * patch, 691.2 MHz link); its generic 24 MHz tables gave CSI header errors.
+ *
+ * Never write the module EEPROMs (calibration data) or sensor OTP.
+ */
+
+/ {
+	/* Rear module LDO (stock gpio-vana of cam-sensor0, gpio-vaf of the VCM) */
+	vreg_cam_rear: regulator-cam-rear {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_rear_ldo";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 39 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+		pinctrl-0 = <&cam_rear_ldo_en>;
+		pinctrl-names = "default";
+	};
+
+	/* Front module LDO (stock gpio-vana of cam-sensor@1) */
+	vreg_cam_front: regulator-cam-front {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_front_ldo";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 38 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+		pinctrl-0 = <&cam_front_ldo_en>;
+		pinctrl-names = "default";
+	};
+
+	/* Ultra-wide module LDO (stock gpio-vana of cam-sensor2) */
+	vreg_cam_uw: regulator-cam-uw {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_uw_ldo";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 42 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+		pinctrl-0 = <&cam_uw_ldo_en>;
+		pinctrl-names = "default";
+	};
+
+	/* Camera I/O supply shared by all modules (stock "cam_vio") */
+	vreg_cam_vio: regulator-cam-vio {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_vio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 37 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+		pinctrl-0 = <&cam_vio_en>;
+		pinctrl-names = "default";
+	};
+};
+
+&camss {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+	status = "okay";
+
+	ports {
+		port@0 {
+			csiphy0_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_rear_ep>;
+			};
+		};
+
+		port@2 {
+			csiphy2_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1>;
+				remote-endpoint = <&cam_uw_ep>;
+			};
+		};
+
+		port@3 {
+			csiphy3_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_front_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	camera@2d {
+		compatible = "samsung,s5k3m5";
+		reg = <0x2d>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		/* the MCLK branch only runs with TITAN_TOP on (found on r8q-arch) */
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		reset-gpios = <&tlmm 73 GPIO_ACTIVE_LOW>;
+
+		/* the module carries its own LDOs behind one enable line */
+		vdda-supply = <&vreg_cam_rear>;
+		vddd-supply = <&vreg_cam_rear>;
+		vddio-supply = <&vreg_cam_vio>;
+
+		pinctrl-0 = <&cam_rear_default>;
+		pinctrl-names = "default";
+
+		lens-focus = <&cam_rear_vcm>;
+
+		orientation = <1>;	/* back */
+		/* stock roll 0x5a; on r8q the same value meant 270 in V4L2 terms */
+		rotation = <270>;
+
+		port {
+			cam_rear_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <691200000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+};
+
+/*
+ * Front camera: Samsung S5K4HA on CCI0 master 1 (slave 0x5a = 0x2d),
+ * CSIPHY3, MCLK2 (gpio96), XSHUTDOWN gpio30, module LDO gpio38.
+ */
+&cci0_i2c1 {
+	camera@2d {
+		compatible = "samsung,s5k4ha";
+		reg = <0x2d>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		reset-gpios = <&tlmm 30 GPIO_ACTIVE_LOW>;
+
+		vdda-supply = <&vreg_cam_front>;
+		vddd-supply = <&vreg_cam_front>;
+		vddio-supply = <&vreg_cam_vio>;
+
+		pinctrl-0 = <&cam_front_default>;
+		pinctrl-names = "default";
+
+		orientation = <0>;	/* front */
+		/* stock roll 0x10e (270); converted like the rear camera */
+		rotation = <90>;
+
+		port {
+			cam_front_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <396000000>;
+				remote-endpoint = <&csiphy3_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+/*
+ * Rear ultra-wide camera: Samsung S5K5E9 on CCI1 master 0 (slave 0x20 =
+ * 0x10), CSIPHY2 with two lanes, MCLK1 (gpio95), XSHUTDOWN gpio78, module
+ * LDO gpio42.
+ */
+&cci1_i2c0 {
+	camera@10 {
+		compatible = "samsung,s5k5e9";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		reset-gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
+
+		vdda-supply = <&vreg_cam_uw>;
+		vddd-supply = <&vreg_cam_uw>;
+		vddio-supply = <&vreg_cam_vio>;
+
+		pinctrl-0 = <&cam_uw_default>;
+		pinctrl-names = "default";
+
+		orientation = <1>;	/* back */
+		/* stock roll 0x5a, same as the rear wide camera */
+		rotation = <270>;
+
+		port {
+			cam_uw_ep: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <448800000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};
+
+/*
+ * Rear autofocus: Dongwoon DW9808 on CCI1 master 1 (slave 0x18 = 0x0c),
+ * powered by the rear module LDO (stock "cam_vaf") and cam_vio. The module
+ * EEPROMs share this bus and are left alone.
+ */
+&cci1_i2c1 {
+	cam_rear_vcm: lens@c {
+		compatible = "dongwoon,dw9808";
+		reg = <0x0c>;
+
+		vdd-supply = <&vreg_cam_rear>;
+		vio-supply = <&vreg_cam_vio>;
+	};
+};
+
+&tlmm {
+	/*
+	 * The common Samsung SM8250 file reserves 40-43 ("Unused" on the
+	 * phones). On this tablet the stock kernel drives all four itself:
+	 * 40/41 QUP14 I2C (PS5169 USB-C redriver), 42 ultra-wide CAM_VANA1,
+	 * 43 keyboard cover MCU interrupt.
+	 */
+	gpio-reserved-ranges = <20 4>;
+
+	cam_front_default: cam-front-default-state {
+		mclk-pins {
+			pins = "gpio96";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		rst-pins {
+			pins = "gpio30";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_front_ldo_en: cam-front-ldo-en-state {
+		pins = "gpio38";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_rear_default: cam-rear-default-state {
+		mclk-pins {
+			pins = "gpio94";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		rst-pins {
+			pins = "gpio73";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_rear_ldo_en: cam-rear-ldo-en-state {
+		pins = "gpio39";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_uw_default: cam-uw-default-state {
+		mclk-pins {
+			pins = "gpio95";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		rst-pins {
+			pins = "gpio78";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_uw_ldo_en: cam-uw-ldo-en-state {
+		pins = "gpio42";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_vio_en: cam-vio-en-state {
+		pins = "gpio37";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};

@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Tenth bring-up step for the Galaxy Tab S7+: stage 9 plus the rear wide
+ * camera (S5K3M5 on CCI0/CSIPHY0). The camera modules stay blacklisted, so
+ * the nodes are inert until camcc, cci, camss and s5k3m5 are loaded by hand.
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage9.dts"
+#include "sm8250-samsung-gts7xlwifi-camera.dtsi"
+#include "sm8250-samsung-gts7xlwifi-video.dtsi"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 10";
+};

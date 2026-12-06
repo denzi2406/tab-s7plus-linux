@@ -1,0 +1,10 @@
+[Unit]
+Description=Galaxy Tab S7+: battery charge limit 80 %
+After=systemd-modules-load.service systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gts7-charge-limit
+
+[Install]
+WantedBy=multi-user.target

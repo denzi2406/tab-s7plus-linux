@@ -1,0 +1,13 @@
+#!/bin/bash
+# Start the diagnostic kernel (pseudo-NMI, lockup detectors) once via kexec.
+# The ESP keeps the normal kernel: any reboot returns to it.
+set -euo pipefail
+IMG=/root/Image-diag
+[ -d /usr/lib/modules/7.3.0-rc7-diag ] || { echo "modules for -diag are missing" >&2; exit 1; }
+kexec -l "$IMG" --reuse-cmdline
+# The ADSP must be down so the new kernel can authenticate and boot it again.
+if [ "$(cat /sys/class/remoteproc/remoteproc0/state 2>/dev/null)" = running ]; then
+	echo stop > /sys/class/remoteproc/remoteproc0/state || true
+fi
+sync
+systemctl kexec

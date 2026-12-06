@@ -1,0 +1,87 @@
+Subject: [PATCH] drm/panel: amsa24vu01: dark parameter that holds the panel black for dark wakes
+
+--- a/drivers/gpu/drm/panel/panel-samsung-amsa24vu01.c
++++ b/drivers/gpu/drm/panel/panel-samsung-amsa24vu01.c
+@@ -102,6 +102,33 @@
+ module_param(min_dbv, ushort, 0644);
+ MODULE_PARM_DESC(min_dbv, "Lowest DBV while the display is on (0: stock map only, level 0 = DBV 10)");
+ 
++/*
++ * Dark wakes (the battery check, a Wi-Fi wake): the system resumes without
++ * the user and goes back to sleep, and the screen has to stay off. The display
++ * itself comes back with the resume or when the compositor reacts to it, so
++ * userspace sets "dark" for the suspend and the panel stays at DBV 0 until it
++ * is cleared on a wake by the user.
++ */
++static struct backlight_device *amsa24vu01_bl;	/* NULL while unbound */
++static bool dark;
++
++static int amsa24vu01_set_dark(const char *val, const struct kernel_param *kp)
++{
++	int ret = param_set_bool(val, kp);
++
++	if (!ret && amsa24vu01_bl)
++		backlight_update_status(amsa24vu01_bl);
++
++	return ret;
++}
++
++static const struct kernel_param_ops amsa24vu01_dark_ops = {
++	.set = amsa24vu01_set_dark,
++	.get = param_get_bool,
++};
++module_param_cb(dark, &amsa24vu01_dark_ops, &dark, 0644);
++MODULE_PARM_DESC(dark, "Keep the panel black (DBV 0) whatever the display state (dark wakes)");
++
+ struct amsa24vu01 {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi;
+@@ -294,6 +321,9 @@
+ 	struct amsa24vu01 *ctx = to_amsa24vu01(panel);
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+ 
++	/* the backlight update follows "display on": no light until then */
++	if (READ_ONCE(dark))
++		mipi_dsi_dcs_set_display_brightness_multi(&dsi_ctx, 0);
+ 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+ 	mipi_dsi_msleep(&dsi_ctx, 17);
+ 	if (ctx->full_seq) {
+@@ -422,8 +452,8 @@
+ 	if (ctx && !ctx->powered)
+ 		return 0;
+ 
+-	/* Blanked (display going off): DBV 0, otherwise never below min_dbv */
+-	if (!backlight_is_blank(bl))
++	/* Blanked (display going off) or dark: DBV 0, else never below min_dbv */
++	if (!backlight_is_blank(bl) && !READ_ONCE(dark))
+ 		dbv = max_t(u16, amsa24vu01_dbv[bl->props.brightness],
+ 			    min(min_dbv, amsa24vu01_dbv[AMSA24VU01_MAX_BRIGHTNESS]));
+ 
+@@ -454,6 +484,13 @@
+ 					      &amsa24vu01_bl_ops, &props);
+ }
+ 
++static void amsa24vu01_forget_bl(void *data)
++{
++	kernel_param_lock(THIS_MODULE);
++	amsa24vu01_bl = NULL;
++	kernel_param_unlock(THIS_MODULE);
++}
++
+ static int amsa24vu01_probe(struct mipi_dsi_device *dsi)
+ {
+ 	struct device *dev = &dsi->dev;
+@@ -509,6 +546,13 @@
+ 		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
+ 				     "Failed to create backlight\n");
+ 
++	kernel_param_lock(THIS_MODULE);
++	amsa24vu01_bl = ctx->panel.backlight;
++	kernel_param_unlock(THIS_MODULE);
++	ret = devm_add_action_or_reset(dev, amsa24vu01_forget_bl, NULL);
++	if (ret)
++		return ret;
++
+ 	/* Matches the PPS sent through 0x9e in amsa24vu01_on() */
+ 	ctx->dsc.dsc_version_major = 1;
+ 	ctx->dsc.dsc_version_minor = 1;

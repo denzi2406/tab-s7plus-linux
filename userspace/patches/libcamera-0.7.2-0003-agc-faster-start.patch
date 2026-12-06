@@ -1,0 +1,55 @@
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -62,6 +62,22 @@
+  */
+ static constexpr float kExpMaxStep = 0.4;
+ 
++/*
++ * Far from the target (an image clearly too dark or too bright, e.g. right
++ * after the start) take bigger steps, up to doubling or halving the
++ * exposure per update; the stats only come every few frames, so the small
++ * steps took about 4 s from a dark start to a lit room.
++ */
++static constexpr float kExpFarError = 1.5;
++static constexpr float kExpFarGain = 0.4;
++static constexpr float kExpFarMaxStep = 1.0;
++
++/*
++ * First exposure as a fraction of the maximum: the sensor default (often a
++ * few ms) is far too short indoors and the image starts nearly black.
++ */
++static constexpr int32_t kExposureStartDivider = 4;
++
+ Agc::Agc()
+ {
+ }
+@@ -81,8 +97,11 @@
+ 	 * determines the direction: positive error means too dark (increase),
+ 	 * negative means too bright (decrease).
+ 	 */
+-	float step = std::clamp(static_cast<float>(error) * kExpProportionalGain,
+-				-kExpMaxStep, kExpMaxStep);
++	bool far = std::abs(error) > kExpFarError;
++	float maxStep = far ? kExpFarMaxStep : kExpMaxStep;
++	float step = std::clamp(static_cast<float>(error) *
++				(far ? kExpFarGain : kExpProportionalGain),
++				-std::min(maxStep, 0.5f), maxStep);
+ 	float factor = 1.0f + step;
+ 
+ 	if (factor > 1.0f) {
+@@ -141,9 +160,14 @@
+ 		 * Init active-state from sensor values in case updateExposure()
+ 		 * does not run for the first frame.
+ 		 */
+-		context.activeState.agc.exposure = frameContext.sensor.exposure;
++		context.activeState.agc.exposure =
++			std::max(frameContext.sensor.exposure,
++				 context.configuration.agc.exposureMax /
++				 kExposureStartDivider);
+ 		context.activeState.agc.again = frameContext.sensor.gain;
+ 		context.activeState.agc.valid = true;
++		frameContext.sensor.exposure = context.activeState.agc.exposure;
++		return;
+ 	}
+ 
+ 	if (!stats->valid) {

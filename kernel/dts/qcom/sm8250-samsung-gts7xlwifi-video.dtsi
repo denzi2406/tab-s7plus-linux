@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Galaxy Tab S7+: hardware video decoder/encoder (Venus core, driven by the
+ * iris driver; venus skips SM8250 when iris is built). The Samsung-signed
+ * firmware is loaded by TZ (PAS) into the stock pil_video_region at
+ * 0x8d900000 (gts7_video_mem, in the audio dtsi with the other Samsung PIL
+ * carveouts), not into the reference video_mem at 0x86e00000.
+ */
+
+&venus {
+	firmware-name = "qcom/sm8250/Samsung/gts7xlwifi/venus.mbn";
+	memory-region = <&gts7_video_mem>;
+	status = "okay";
+};

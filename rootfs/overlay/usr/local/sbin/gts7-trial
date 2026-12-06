@@ -1,0 +1,75 @@
+#!/bin/sh
+# Galaxy Tab S7+: automatic fallback for a test boot of a new kernel or DTB.
+#
+#   gts7-trial arm DTB|IMAGE|BOTH  before rebooting into a new file on the ESP
+#   gts7-trial ok                  the test boot works: keep it
+#   gts7-trial check               at boot (gts7-trial-guard.service)
+#
+# If a test boot is not confirmed within $TIMEOUT seconds (no network, stuck
+# drivers, ...), the previous files (*.PRV on the ESP) are put back and the
+# tablet restarts at once via SysRq, which also works when a crashed driver
+# would block a normal reboot. If the test boot ended before that (hard reset,
+# panic), the next boot restores at once. The arm flag is taken first, so
+# the new files get at most one boot per arm.
+STATE=/var/lib/gts7-trial
+ESP=/boot/efi/EFI/BOOT
+TIMEOUT=300
+
+log() { echo "gts7-trial: $*"; echo "$(date '+%F %T') $*" >> $STATE/log; }
+
+mkdir -p $STATE
+case "$1" in
+arm)
+	case "$2" in DTB|IMAGE|BOTH) ;; *) echo "usage: $0 arm DTB|IMAGE|BOTH" >&2; exit 2;; esac
+	echo "$2" > $STATE/armed
+	rm -f $STATE/running
+	sync
+	log "armed ($2)"
+	;;
+ok)
+	rm -f $STATE/running $STATE/armed
+	sync
+	log "test boot confirmed"
+	;;
+check)
+	if [ -f $STATE/running ]; then
+		log "test boot ($(cat $STATE/running)) ended unconfirmed"
+	else
+		[ -f $STATE/armed ] || exit 0
+		mv $STATE/armed $STATE/running
+		sync
+		log "test boot ($(cat $STATE/running)), waiting ${TIMEOUT}s for confirmation"
+		sleep $TIMEOUT
+		[ -f $STATE/running ] || exit 0
+	fi
+	what=$(cat $STATE/running)
+	log "not confirmed: restoring the previous $what"
+	# early in boot the ESP device or vfat may not be ready yet; copying
+	# into the bare mount point would restore nothing
+	for i in $(seq 60); do
+		mountpoint -q /boot/efi || mount /boot/efi 2>/dev/null
+		mountpoint -q /boot/efi && [ -f $ESP/BOOTAA64.PRV ] && break
+		sleep 2
+	done
+	if ! mountpoint -q /boot/efi; then
+		log "ESP not mounted, cannot restore"
+		exit 1
+	fi
+	case "$what" in
+	DTB|BOTH) cp $ESP/GTS7XL.PRV $ESP/GTS7XL.DTB ;;
+	esac
+	case "$what" in
+	IMAGE|BOTH) cp $ESP/BOOTAA64.PRV $ESP/BOOTAA64.EFI ;;
+	esac
+	rm -f $STATE/running
+	sync
+	log "restored, restarting"
+	sync
+	echo 1 > /proc/sys/kernel/sysrq
+	echo b > /proc/sysrq-trigger
+	;;
+*)
+	echo "usage: $0 arm DTB|IMAGE|BOTH | ok | check" >&2
+	exit 2
+	;;
+esac

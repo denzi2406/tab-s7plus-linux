@@ -1,0 +1,9 @@
+# Galaxy Tab S7+: SLPI sensors for iio-sensor-proxy via libssc. Accelerometer
+# (auto-rotation) and compass only: the default rule also lists ssc-light, but
+# Samsung's light sensor is "ambient_light_v" (no "ambient_light"), and the
+# failed light open leaves a libssc report handler on a freed object, which
+# crashes iio-sensor-proxy (SEGV) at the next accelerometer report.
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp", ENV{IIO_SENSOR_PROXY_TYPE}="ssc-accel ssc-compass"
+# The SSC reports an all-zero mount matrix; with identity the display ended up
+# 90 degrees counterclockwise from correct (2026-11-27).
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp", ENV{ACCEL_MOUNT_MATRIX}="0, 1, 0; -1, 0, 0; 0, 0, 1"

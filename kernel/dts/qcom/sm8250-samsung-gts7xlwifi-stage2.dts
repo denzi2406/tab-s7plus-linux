@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Second bring-up step for the Galaxy Tab S7+: stage 1 (framebuffer, keys,
+ * UFS, USB, MAX77705 bus) plus the touchscreen (i2c5) and the S Pen digitizer
+ * (i2c17). GPU, DSPs, PCIe/Wi-Fi and Bluetooth stay off. The GENI I2C buses
+ * run with i2c_qcom_geni.r8q_force_fifo=1, so the GPI DMA engines stay off.
+ */
+
+#include "sm8250-samsung-gts7xlwifi.dts"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 2";
+};
+
+&adsp {
+	status = "disabled";
+};
+
+&cdsp {
+	status = "disabled";
+};
+
+&slpi {
+	status = "disabled";
+};
+
+&gmu {
+	status = "disabled";
+};
+
+&gpu {
+	status = "disabled";
+};
+
+&pcie0 {
+	status = "disabled";
+};
+
+&pcie0_phy {
+	status = "disabled";
+};
+
+&qca6390_pmu {
+	status = "disabled";
+};
+
+&gpi_dma0 {
+	status = "disabled";
+};
+
+&gpi_dma2 {
+	status = "disabled";
+};
+
+/* MAX77705 / PCA9468 bus, no client nodes (see the stage 1 DTS) */
+&i2c0 {
+	status = "okay";
+};
+
+&uart6 {
+	status = "disabled";
+};

@@ -1,0 +1,15 @@
+# Galaxy Tab S7+: s2idle with only WFI never suspends timekeeping, so
+# CLOCK_MONOTONIC keeps running during standby. Any standby longer than a
+# service watchdog (3 min for logind/udevd/journald) made systemd kill those
+# services on wake-up, which broke the KDE session (2026-10-20). systemd 262
+# has no config key for this, only the runtime switch. Remove once suspend
+# freezes the clock (deep idle state usable in s2idle).
+[Unit]
+Description=Galaxy Tab S7+: disable systemd service watchdogs (clock runs during standby)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl service-watchdogs no
+
+[Install]
+WantedBy=multi-user.target

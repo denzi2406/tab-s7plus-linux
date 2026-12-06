@@ -1,0 +1,11 @@
+[Unit]
+Description=Galaxy Tab S7+: network watchdog during remote work (reload Wi-Fi, then reboot)
+After=NetworkManager.service
+
+[Service]
+ExecStart=/usr/local/sbin/gts7-netwatch
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

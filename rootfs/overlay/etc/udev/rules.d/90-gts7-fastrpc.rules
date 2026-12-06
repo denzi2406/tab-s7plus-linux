@@ -1,0 +1,4 @@
+# Galaxy Tab S7+: hexagonrpcd (user fastrpc) serves files to the sensor DSP (SLPI).
+# The node appears ~12 s into boot, after the service's start condition was
+# checked, so the device pulls the service in.
+KERNEL=="fastrpc-sdsp", GROUP="fastrpc", MODE="0660", TAG+="systemd", ENV{SYSTEMD_WANTS}+="hexagonrpcd-sdsp.service"

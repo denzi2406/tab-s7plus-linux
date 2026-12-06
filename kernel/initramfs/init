@@ -1,0 +1,284 @@
+#!/bin/busybox sh
+# Galaxy Tab S7+ (gts7xlwifi) mainline initramfs.
+#
+# Adapted from sam-bee/r8q-arch initramfs/init (GPL-3.0).
+#
+# Sets the MAX77705 USB data route and a USB NCM gadget, then mounts the Arch
+# Linux root on "userdata" (ext4, never formatted here) and hands over to
+# systemd with switch_root. It stays in diagnostics mode instead (telnet on
+# 172.16.42.1, nc shell on :2323, heartbeat on screen, logs on the ESP) unless
+# the ESP ("cache") carries EFI/BOOT/ROOT or the one-shot EFI/BOOT/ROOTONCE,
+# or when userdata holds no usable root. Besides mounting that root it only
+# writes logs to the ESP, removes ROOTONCE/FSCKONCE there and, with FSCKONCE,
+# runs e2fsck on the root before mounting it.
+
+BB=/bin/busybox
+$BB --install -s /bin 2>/dev/null
+export PATH=/bin HOME=/ TERM=linux
+
+mkdir -p /dev /proc /sys /mnt/esp /tmp
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || mdev -s
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+# /dev/pts must be created on the devtmpfs, or telnetd gets no pty.
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts 2>/dev/null
+echo 8 > /proc/sys/kernel/printk 2>/dev/null
+
+echo ""
+echo "======================================================"
+echo "  Galaxy Tab S7+ mainline - kernel $(uname -r)"
+echo "  boots userdata only with EFI/BOOT/ROOT or ROOTONCE on the ESP"
+echo "======================================================"
+
+findpart() {
+    for u in /sys/class/block/*/uevent; do
+        if grep -qi "^PARTNAME=$1\$" "$u" 2>/dev/null; then
+            echo "/dev/$($BB basename "$($BB dirname "$u")")"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Append stdin to logs/<name> on the cache partition, but only if it really is
+# our ESP (contains EFI/BOOT/BOOTAA64.EFI).
+esp_log() {
+    part=$(findpart cache) || return 1
+    [ -b "$part" ] || return 1
+    mount -t vfat -o sync "$part" /mnt/esp 2>/dev/null || return 1
+    if [ ! -f /mnt/esp/EFI/BOOT/BOOTAA64.EFI ]; then
+        umount /mnt/esp 2>/dev/null
+        return 1
+    fi
+    mkdir -p /mnt/esp/logs
+    cat >> "/mnt/esp/logs/$1"
+    sync
+    umount /mnt/esp 2>/dev/null
+}
+
+# i2c-dev bus number of the MAX77705/PCA9468 bus (QUP0 SE0, i2c@980000).
+max_bus() {
+    for d in /sys/bus/i2c/devices/i2c-*; do
+        case "$(readlink -f "$d/of_node" 2>/dev/null)" in
+            */i2c@980000) echo "${d##*-}"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# Read-only MAX77705 status: chip ID/revision (0x66: 0x00/0x01), BC status
+# (0x25: 0x08), CC_STATUS0/1 (0x25: 0x0a/0x0b). None of these clear on read;
+# UIC_INT (0x25: 0x02) is deliberately not touched here.
+max_status() {
+    bus=$(max_bus) || { echo "MAX77705: i2c@980000 adapter not found"; return 1; }
+    r() { i2ctransfer -f -y "$bus" w1@"$1" "$2" r1 2>&1; }
+    echo "MAX77705: bus=$bus id=$(r 0x66 0x00) rev=$(r 0x66 0x01) bc=$(r 0x25 0x08) cc0=$(r 0x25 0x0a) cc1=$(r 0x25 0x0b)"
+}
+
+# Point the MAX77705 USB data switch (CONTROL1) at the AP's USB PHY, the way
+# sam-bee/r8q-arch does it on the S20 FE (same chip, ID 0x15 rev 2). Only acts
+# when a USB host is attached (VBUS, BC1.2 type SDP, CC sink, no error bits)
+# and only changes the known states COM_OPEN (0x3f) / COM_USB_CP (0xa4).
+usb_route() {
+    bus=$(max_bus) || { echo "ROUTE: no i2c@980000 bus"; return 1; }
+    r() { i2ctransfer -f -y "$bus" w1@"$1" "$2" r1 2>/dev/null; }
+    w() { i2ctransfer -f -y "$bus" w"$#"@0x25 "$@" 2>/dev/null; }
+    wait80() {
+        n=0
+        while [ $n -lt 100 ]; do
+            v=$(r 0x25 0x02)
+            [ "$v" = 0x80 ] && return 0
+            [ "$v" = 0x00 ] || { echo "ROUTE: unexpected UIC_INT $v"; return 1; }
+            n=$((n + 1)); usleep 20000
+        done
+        echo "ROUTE: mailbox timeout"; return 1
+    }
+    read_c1() {
+        w 0x21 0x05 && w 0x41 0x00 && wait80 || return 1
+        set -- $(i2ctransfer -f -y "$bus" w1@0x25 0x51 r2 2>/dev/null)
+        [ "$1" = 0x05 ] || { echo "ROUTE: bad read response $*"; return 1; }
+        echo "$2"
+    }
+    id=$(r 0x66 0x00); rev=$(r 0x66 0x01)
+    [ "$id" = 0x15 ] && [ $((rev & 7)) -eq 2 ] || { echo "ROUTE: not a MAX77705 rev2 ($id/$rev)"; return 1; }
+    bc=$(r 0x25 0x08); cc0=$(r 0x25 0x0a); cc1=$(r 0x25 0x0b)
+    [ $((bc & 0x80)) -ne 0 ] && [ $((bc & 3)) -eq 1 ] || { echo "ROUTE: no USB host (bc=$bc), skipped"; return 0; }
+    [ $((cc0 & 7)) -eq 1 ] && [ $((cc1 & 0xf6)) -eq 0 ] || { echo "ROUTE: CC not a clean sink (cc0=$cc0 cc1=$cc1)"; return 1; }
+    u1=$(r 0x25 0x02); u2=$(r 0x25 0x02)
+    [ $((u1 & 0xcc)) -eq 0 ] && [ "$u2" = 0x00 ] || { echo "ROUTE: UIC_INT busy ($u1/$u2)"; return 1; }
+    c1=$(read_c1) || { echo "$c1"; return 1; }
+    case "$c1" in
+        0x09) echo "ROUTE: CONTROL1 already 0x09 (AP USB)" ;;
+        0x3f|0xa4)
+            w 0x21 0x06 0x09 && w 0x41 0x00 && wait80 || return 1
+            c2=$(read_c1) || { echo "$c2"; return 1; }
+            echo "ROUTE: CONTROL1 $c1 -> $c2"
+            ;;
+        *) echo "ROUTE: unknown CONTROL1 $c1, left alone"; return 1 ;;
+    esac
+}
+
+setup_gadget() {
+    G=/sys/kernel/config/usb_gadget/g1
+    udc=""
+    i=0
+    # With USB 3 the UDC needs the QMP combo PHY module from the root, so it
+    # shows up only after the switch (gts7-usb-gadget.service binds it then).
+    while [ $i -lt 5 ]; do
+        udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+        [ -n "$udc" ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+    if [ -z "$udc" ]; then
+        echo "USB: no UDC after 5 s"
+        return 1
+    fi
+    mount -t configfs none /sys/kernel/config 2>/dev/null
+    mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/ncm.usb0 || return 1
+    # Fixed, locally administered MACs: the PC side is always enx027337000002.
+    echo 02:73:37:00:00:01 > $G/functions/ncm.usb0/dev_addr
+    echo 02:73:37:00:00:02 > $G/functions/ncm.usb0/host_addr
+    echo 0x1d6b > $G/idVendor
+    echo 0x0104 > $G/idProduct
+    echo "gts7xlwifi-mainline" > $G/strings/0x409/product
+    echo "Samsung" > $G/strings/0x409/manufacturer
+    echo "gts7xl0001" > $G/strings/0x409/serialnumber
+    echo "ncm" > $G/configs/c.1/strings/0x409/configuration
+    ln -s $G/functions/ncm.usb0 $G/configs/c.1/ 2>/dev/null
+    echo "$udc" > $G/UDC || { echo "USB: bind to $udc failed"; return 1; }
+    echo "USB: gadget bound to $udc"
+}
+
+# Diagnostics-mode network services on the gadget.
+diag_net() {
+    sleep 2
+    ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up 2>/dev/null || \
+        { ip link set usb0 up; ip addr add 172.16.42.1/24 dev usb0; }
+    telnetd -l /bin/sh -b 172.16.42.1 && echo "USB: telnet ready on 172.16.42.1"
+    # Fallback shell without a pty: nc on port 2323, relaunched after each use.
+    ( while true; do nc -l -p 2323 -e /bin/sh 2>/dev/null; sleep 1; done ) &
+    echo "USB: nc shell on 172.16.42.1:2323"
+}
+
+{
+    echo "=== boot $(date) uptime $($BB cut -d' ' -f1 /proc/uptime)s kernel $(uname -r) ==="
+    cat /proc/cmdline
+    max_status
+    dmesg
+} | esp_log boot.txt
+max_status
+usb_route 2>&1 | tee /tmp/route.txt
+# Also into the kernel log (dmesg, pstore), readable over the network.
+sed 's/^/gts7-init: /' /tmp/route.txt > /dev/kmsg
+
+# Console of the previous boot (e.g. one that reset), kept by ramoops.
+mkdir -p /sys/fs/pstore
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+for f in /sys/fs/pstore/*; do
+    [ -f "$f" ] || continue
+    { echo "=== $(basename "$f") saved at uptime $($BB cut -d' ' -f1 /proc/uptime)s ==="; cat "$f"; } | esp_log pstore.txt
+done
+
+setup_gadget
+
+# Hand over to the Arch Linux root on userdata unless told otherwise.
+# To screen and kernel log.
+log() { echo "$*"; echo "gts7-init: $*" > /dev/kmsg; }
+
+# The root is mounted read-write right away, so systemd never checks it. The
+# one-shot EFI/BOOT/FSCKONCE runs e2fsck on it first: e2fsck and its libraries
+# come from the root itself, copied to /tmp from a read-only mount without
+# journal replay that is gone again before the check. Preen first, answer yes
+# if preening is not enough. Log: logs/fsck.txt on the ESP and the kernel log.
+fsck_root() {
+    F=/tmp/fsck
+    mkdir -p /newroot $F
+    mount -t ext4 -o ro,noload "$1" /newroot || { log "FSCK: read-only mount of $1 failed"; return 1; }
+    cp -L /newroot/usr/bin/e2fsck /newroot/usr/lib/ld-linux-aarch64.so.1 \
+        /newroot/usr/lib/libext2fs.so.2 /newroot/usr/lib/libcom_err.so.2 \
+        /newroot/usr/lib/libblkid.so.1 /newroot/usr/lib/libuuid.so.1 \
+        /newroot/usr/lib/libe2p.so.2 /newroot/usr/lib/libc.so.6 $F/
+    r=$?
+    umount /newroot
+    [ $r = 0 ] || { log "FSCK: copying e2fsck from $1 failed"; rm -rf $F; return 1; }
+    log "FSCK: checking $1"
+    $F/ld-linux-aarch64.so.1 --library-path $F $F/e2fsck -f -p "$1" > $F/log 2>&1
+    r=$?
+    if [ $r -ge 4 ]; then
+        echo "--- preen exit $r, running e2fsck -y" >> $F/log
+        $F/ld-linux-aarch64.so.1 --library-path $F $F/e2fsck -f -y "$1" >> $F/log 2>&1
+        r=$?
+    fi
+    log "FSCK: e2fsck exit $r"
+    sed 's/^/gts7-init: fsck: /' $F/log > /dev/kmsg
+    { echo "=== $(date) e2fsck $1 exit $r"; cat $F/log; } | esp_log fsck.txt
+    rm -rf $F
+}
+
+try_root() {
+    # Opt-in only: EFI/BOOT/ROOT boots the root every time, EFI/BOOT/ROOTONCE
+    # once (it is removed before the switch); without either we stay here.
+    esp=$(findpart cache) || { log "ROOT: no ESP"; return 1; }
+    mount -t vfat "$esp" /mnt/esp 2>/dev/null || { log "ROOT: cannot mount ESP"; return 1; }
+    mode=none
+    [ -e /mnt/esp/EFI/BOOT/ROOT ] && mode=permanent
+    if [ -e /mnt/esp/EFI/BOOT/ROOTONCE ]; then
+        rm -f /mnt/esp/EFI/BOOT/ROOTONCE && mode=once
+    fi
+    fsck=no
+    if [ -e /mnt/esp/EFI/BOOT/FSCKONCE ]; then
+        rm -f /mnt/esp/EFI/BOOT/FSCKONCE && fsck=yes
+    fi
+    sync
+    umount /mnt/esp
+    [ $mode = none ] && { log "ROOT: no ROOT/ROOTONCE flag, staying in diagnostics mode"; return 1; }
+    log "ROOT: flag $mode"
+    part=$(findpart userdata) || { log "ROOT: no userdata partition"; return 1; }
+    [ $fsck = yes ] && fsck_root "$part"
+    mkdir -p /newroot
+    mount -t ext4 -o rw,noatime "$part" /newroot || { log "ROOT: mounting $part failed"; return 1; }
+    # Only our own image carries this marker (tools-local/build-arch-rootfs.sh),
+    # so another system left on userdata (Droidian) is never started.
+    if [ ! -e /newroot/etc/gts7-mainline-root ] || [ ! -x /newroot/usr/lib/systemd/systemd ]; then
+        log "ROOT: $part is not a gts7 mainline root (marker or systemd missing)"
+        umount /newroot
+        return 1
+    fi
+    log "ROOT: switching to $part"
+    for m in /dev /proc /sys; do
+        mkdir -p /newroot$m
+        mount --move $m /newroot$m
+    done
+    exec switch_root /newroot /usr/lib/systemd/systemd
+}
+
+# Called directly (not in a pipe): switch_root must run as PID 1.
+try_root
+# Only reached when the root was not usable (or exec failed).
+diag_net
+
+i=0
+while true; do
+    echo "== [hb $i] uptime $($BB cut -d' ' -f1 /proc/uptime)s udc=$(ls /sys/class/udc 2>/dev/null) state=$(cat /sys/class/udc/*/state 2>/dev/null) usb0=$(cat /sys/class/net/usb0/operstate 2>/dev/null)"
+    if [ -d /sys/class/net/usb0 ] && ! pidof telnetd >/dev/null; then
+        telnetd -l /bin/sh -b 172.16.42.1 && echo "USB: telnetd restarted"
+    fi
+    # Still no host after boot: re-check the data switch, then a soft
+    # disconnect/connect of the gadget (what replugging the cable does).
+    if [ $i -ge 1 ] && [ $i -le 4 ] && [ "$(cat /sys/class/udc/*/state 2>/dev/null)" = "not attached" ]; then
+        usb_route 2>&1 | tee -a /tmp/route.txt
+        G=/sys/kernel/config/usb_gadget/g1
+        u=$(cat $G/UDC 2>/dev/null)
+        [ -n "$u" ] || u=$(ls /sys/class/udc | head -n 1)
+        echo "" > $G/UDC 2>/dev/null; sleep 1; echo "$u" > $G/UDC && echo "USB: soft reconnect ($u)" | tee -a /tmp/route.txt
+    fi
+    [ $i -eq 5 ] && esp_log route.txt < /tmp/route.txt
+    if [ $((i % 15)) -eq 0 ]; then
+        { echo "--- hb $i uptime $($BB cut -d' ' -f1 /proc/uptime)s"; dmesg | tail -n 60; } | esp_log heartbeat.txt
+    fi
+    i=$((i + 1))
+    sleep 20
+done

@@ -1,0 +1,10 @@
+[Unit]
+Description=Galaxy Tab S7+ lost-core experiment: GIC state at the RCU stall
+
+[Service]
+ExecStartPre=/usr/bin/sysctl -q -w kernel.max_rcu_stall_to_panic=2 kernel.sysrq=1
+ExecStart=/bin/sh -c '/usr/local/bin/gts7-stallcatch 0 & exec /usr/local/bin/gts7-stallcatch 1'
+ExecStopPost=/usr/bin/sysctl -q -w kernel.max_rcu_stall_to_panic=0
+
+[Install]
+WantedBy=multi-user.target

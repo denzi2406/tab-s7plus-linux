@@ -1,0 +1,17 @@
+// Galaxy Tab S7+: in a dark wake (the system woke for the battery check and
+// goes back to sleep, the screen stays off) a press of the power key is the
+// user waking the tablet, but KDE takes it for "sleep". Refuse the desktop's
+// suspend while gts7-resuspend watches the dark wake: it sees the key and
+// wakes the tablet up. Its own suspend runs as root, which polkit is not asked
+// about.
+polkit.addRule(function(action, subject) {
+	if (action.id.indexOf("org.freedesktop.login1.suspend") != 0)
+		return polkit.Result.NOT_HANDLED;
+	try {
+		polkit.spawn(["/usr/bin/test", "-e", "/run/gts7-darkwake.dark"]);
+		polkit.spawn(["/usr/bin/pgrep", "-x", "gts7-resuspend"]);
+	} catch (e) {
+		return polkit.Result.NOT_HANDLED;
+	}
+	return polkit.Result.NO;
+});

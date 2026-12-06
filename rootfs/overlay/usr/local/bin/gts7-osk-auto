@@ -1,0 +1,130 @@
+#!/bin/sh
+# Galaxy Tab S7+: when the on-screen keyboard runs, and when it opens.
+#
+# Keyboard cover detached or folded behind the tablet (tablet mode), or no
+# cover driver: the keyboard runs and opens by itself on a touch into a text
+# field. Typing position (cover attached): it never opens by itself, only with
+# the "Virtual Keyboard" button of the lock and login screens (KWin's "never
+# show automatically" mode; the button forces it open).
+#
+# In the typing position the desktop does not run the keyboard process (even
+# hidden it holds ~200 MB of RAM and GPU memory), except while the screen is
+# locked, for that button. With the cover closed nothing changes (the screen is
+# off).
+#
+# KWin starts or stops the input method when its kwinrc setting changes with a
+# change notification - what System Settings does for "Virtual keyboard: None".
+# The show mode is read from kwinrc only when KWin starts, so a running KWin
+# gets it over D-Bus (the desktop then shows KWin's on-screen notice).
+#
+# Runs as the user service gts7-osk-auto, and as "gts7-osk-auto greeter" in
+# the system service gts7-osk-greeter for the login screen: its keyboard
+# always runs (sddm.conf.d), only the show mode follows the cover. The cover's
+# switch events (lid, tablet mode) come from its "Book Cover" input device.
+#
+#   gts7-osk-auto [session|greeter] [once]
+IM=/usr/share/applications/org.kde.plasma.keyboard.desktop
+GREETER=sddm
+role=${1:-session}
+
+greeter() {	# run a command as the login screen's user
+	local uid
+	uid=$(id -u $GREETER) || return
+	setpriv --reuid=$uid --regid=$(id -g $GREETER) --init-groups \
+		env HOME="$(getent passwd $GREETER | cut -d: -f6)" \
+		XDG_RUNTIME_DIR=/run/user/$uid \
+		DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus "$@"
+}
+
+kwin_mode() {	# kwin_mode 0|1: tell a running KWin
+	busctl --user --auto-start=false --timeout=3 set-property org.kde.KWin \
+		/VirtualKeyboard org.kde.kwin.VirtualKeyboard mode i $1
+}
+
+save_mode() {	# save_mode 0|1: for the next KWin start
+	kwriteconfig6 --file kwinrc --group Wayland --key VirtualKeyboardMode $1
+}
+
+set_mode() {	# set_mode 0|1: opens only with the button / also on a touch
+	if [ $role = greeter ]; then
+		greeter kwriteconfig6 --file kwinrc --group Wayland \
+			--key VirtualKeyboardMode $1
+		greeter busctl --user --auto-start=false --timeout=3 \
+			set-property org.kde.KWin /VirtualKeyboard \
+			org.kde.kwin.VirtualKeyboard mode i $1 >/dev/null 2>&1
+	else
+		kwin_mode $1 >/dev/null 2>&1 || save_mode $1
+	fi
+	return 0
+}
+
+set_im() {	# set_im <desktop file or "">
+	[ "$(kreadconfig6 --file kwinrc --group Wayland --key InputMethod)" = "$1" ] && return
+	kwriteconfig6 --file kwinrc --group Wayland --key InputMethod --notify "$1"
+	echo "on-screen keyboard: ${1:+on}${1:-off}"
+}
+
+locked() {
+	[ "$(busctl --user --auto-start=false --timeout=3 call org.freedesktop.ScreenSaver \
+		/ScreenSaver org.freedesktop.ScreenSaver GetActive 2>/dev/null)" = "b true" ]
+}
+
+update() {
+	case $(/usr/local/bin/gts7-cover) in
+	open)	# typing position: the cover's keyboard is there
+		set_mode 0
+		[ $role = greeter ] && return
+		if locked; then set_im "$IM"; else set_im ""; fi ;;
+	closed) ;;
+	*)	# folded back, detached, no cover driver
+		set_mode 1
+		[ $role = greeter ] || set_im "$IM" ;;
+	esac
+}
+
+apply() {	# cover and lock events can arrive at the same time
+	(flock 9; update) 9>"${XDG_RUNTIME_DIR:-/run}/gts7-osk.lock"
+}
+
+find_dev() {
+	dev=
+	for n in /sys/class/input/event*/device/name; do
+		[ "$(cat "$n" 2>/dev/null)" = "Book Cover" ] || continue
+		dev=/dev/input/$(basename "$(dirname "$(dirname "$n")")")
+	done
+}
+
+if [ "$2" = once ]; then
+	apply
+	exit 0
+fi
+
+if [ $role = session ]; then	# lock and unlock
+	stdbuf -oL dbus-monitor --session \
+		"type='signal',interface='org.freedesktop.ScreenSaver',member='ActiveChanged'" |
+		while read -r line; do
+			case $line in *boolean*) apply ;; esac
+		done &
+fi
+
+# at boot the cover driver may come up after us
+i=0
+find_dev
+while [ -z "$dev" ] && [ $i -lt 30 ]; do
+	sleep 1
+	i=$((i + 1))
+	find_dev
+done
+
+apply
+[ -n "$dev" ] || { echo "no Book Cover input device, keyboard opens on touch"; exec sleep infinity; }
+
+# one struct input_event (arm64: 16 bytes time, u16 type, u16 code, s32 value)
+# per read; fd 3 stays open, so no event is lost between reads
+exec 3< "$dev"
+while ev=$(dd bs=24 count=1 status=none <&3 | od -An -tu2 -v) && [ -n "$ev" ]; do
+	set -- $ev
+	[ "$9" = 5 ] && apply	# EV_SW: lid or tablet mode changed
+done
+echo "lost $dev"
+exit 1

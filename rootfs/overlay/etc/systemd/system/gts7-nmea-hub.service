@@ -1,0 +1,11 @@
+[Unit]
+Description=Galaxy Tab S7+ NMEA hub (GNSS on demand for geoclue and gpsd)
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/local/sbin/gts7-nmea-hub
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,38 @@
+#!/bin/sh
+# Galaxy Tab S7+: the PMIC RTC can't be set from Linux and counts from its
+# last power loss (it reads 1970), and the offset stock keeps in a UEFI
+# variable can't be reached with efi=noruntime. So without the network the
+# clock came from systemd's last saved time after a reset or a night switched
+# off. Keep the offset here: saved while the clock is NTP-synchronized, used
+# at boot to set the clock from RTC + offset (the RTC keeps counting while the
+# tablet is off).
+#
+#   gts7-rtc-offset save      (gts7-rtc-offset-save.timer, shutdown)
+#   gts7-rtc-offset restore   (gts7-rtc-offset.service, early boot)
+F=/var/lib/gts7-rtc-offset
+RTC=/sys/class/rtc/rtc0/since_epoch
+
+case "$1" in
+save)
+	[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] || exit 0
+	rtc=$(cat $RTC) || exit 1
+	echo "$(( $(date +%s) - rtc )) $rtc" > $F.new && mv $F.new $F
+	;;
+restore)
+	[ -r $F ] || exit 0
+	read -r off saved < $F
+	rtc=$(cat $RTC) || exit 1
+	if [ "$rtc" -lt "$saved" ]; then
+		echo "RTC counted from 0 again (power loss): offset dropped"
+		rm -f $F
+		exit 0
+	fi
+	t=$((rtc + off))
+	[ "$t" -gt "$(date +%s)" ] || exit 0
+	date -s "@$t" > /dev/null && echo "clock set from the RTC: $(date)"
+	;;
+*)
+	echo "usage: $0 save|restore" >&2
+	exit 2
+	;;
+esac

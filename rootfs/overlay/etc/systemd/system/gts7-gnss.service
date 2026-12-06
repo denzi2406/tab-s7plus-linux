@@ -1,0 +1,13 @@
+[Unit]
+Description=Galaxy Tab S7+ GNSS receiver (Samsung's Broadcom gpsd)
+# started/stopped on demand by gts7-nmea-hub; never runs through standby
+Conflicts=sleep.target
+Before=sleep.target
+# the runtime is built from your own stock firmware: tools/gnss/make-gnss-root.sh
+ConditionPathExists=/opt/gts7-gnss/vendor/bin/hw/gpsd
+
+[Service]
+ExecStart=/usr/local/sbin/gts7-gnss-run Periodic
+ExecStopPost=/bin/sh -c 'echo 0 > /sys/devices/platform/gps/nstandby'
+Restart=on-failure
+RestartSec=5

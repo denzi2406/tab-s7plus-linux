@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Standby-Messung
+Comment=Akku-Verbrauch im Standby messen (vorher USB/Netzteil abziehen)
+Exec=systemctl start gts7-standby-measure.service
+Icon=battery
+Categories=System;

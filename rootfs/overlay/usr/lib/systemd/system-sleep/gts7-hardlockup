@@ -1,0 +1,21 @@
+#!/bin/sh
+# Galaxy Tab S7+: no hard lockup detector across the suspend. The buddy
+# detector (arm64 without pseudo-NMI) has CPU n check that CPU n+1 still
+# takes timer interrupts; in s2idle they all stop, so when CPU 0 wakes for a
+# moment its watchdog timer catches up and reports CPU 1 as locked up -
+# hardlockup_panic then resets the tablet (pstore 29.11. 03:36: CPU 1 was in
+# cpuidle_enter_s2idle and answered the backtrace IPI). Real hangs during the
+# suspend still end in the RCU stall panic or the APSS watchdog.
+S=/run/gts7-hardlockup-awake
+case "$1" in
+pre)
+	cat /proc/sys/kernel/nmi_watchdog > $S
+	echo 0 > /proc/sys/kernel/nmi_watchdog
+	;;
+post)
+	[ -e $S ] || exit 0
+	cat $S > /proc/sys/kernel/nmi_watchdog
+	rm -f $S
+	;;
+esac
+exit 0

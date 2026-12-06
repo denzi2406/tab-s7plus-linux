@@ -1,0 +1,20 @@
+#!/usr/bin/python3 -I
+# Galaxy Tab S7+: position of the Book Cover Keyboard, from the switches of
+# its "Book Cover" input device: open, closed (SW_LID), back (SW_TABLET_MODE:
+# folded behind the tablet or detached) or none (no driver).
+import fcntl, glob, os
+
+EVIOCGSW_8 = (2 << 30) | (8 << 16) | (ord('E') << 8) | 0x1b
+
+state = 'none'
+for name in glob.glob('/sys/class/input/event*/device/name'):
+    with open(name) as f:
+        if f.read().strip() != 'Book Cover':
+            continue
+    fd = os.open('/dev/input/' + name.split('/')[4], os.O_RDONLY | os.O_NONBLOCK)
+    sw = bytearray(8)
+    fcntl.ioctl(fd, EVIOCGSW_8, sw)
+    os.close(fd)
+    state = 'closed' if sw[0] & 1 else 'back' if sw[0] & 2 else 'open'
+    break
+print(state)

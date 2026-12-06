@@ -1,0 +1,5 @@
+# Galaxy Tab S7+: fixed focus for the rear main camera (DW9808 VCM). The
+# libcamera soft IPA has no autofocus and the lens would sit at 0; a focus
+# sweep (2026-11-27) gave the sharpest result at 320 for ~0.5-1 m, 250 keeps
+# about 0.5 m to the far end of a room acceptable.
+ACTION=="add", SUBSYSTEM=="video4linux", ATTR{name}=="dw9807 *", RUN+="/usr/bin/v4l2-ctl -d $devnode -c focus_absolute=250"

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Twelfth bring-up step for the Galaxy Tab S7+: stage 11 plus the Book Cover
+ * Keyboard on the pogo connector.
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage11.dts"
+#include "sm8250-samsung-gts7xlwifi-keyboard.dtsi"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 12";
+};

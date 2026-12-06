@@ -1,0 +1,4 @@
+# Galaxy Tab S7+: keyboard cover "folded backward" counts as a closed lid while
+# an external display is connected (see /usr/local/sbin/gts7-dock-lid).
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", RUN+="/usr/local/sbin/gts7-dock-lid"
+ACTION=="bind", SUBSYSTEM=="i2c", DRIVER=="samsung-pogo-kbd", RUN+="/usr/local/sbin/gts7-dock-lid"

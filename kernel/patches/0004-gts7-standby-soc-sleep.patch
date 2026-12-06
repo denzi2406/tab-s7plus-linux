@@ -1,0 +1,175 @@
+Galaxy Tab S7+ (SM8250): reach SoC sleep (AOSS/XO off, CX collapse, DDR self refresh) in s2idle.
+
+- camcc-sm8250: cam_cc_xo_clk_src from the active-only XO (critical cam_cc_gdsc_clk)
+- dispcc-sm8250: disp_cc_mdss_ahb_clk_src from the active-only XO (DSI PHY pm_clk)
+- ufs-qcom: do not leak lane clock references on repeated enable
+- pcie-qcom: no hot-plug flags on the gts7 root port, so D3cold/L2 works in suspend
+- q6afe: keep the DSP client handle of LPASS core HW votes, so devotes succeed
+- DTS: CPU -> DDR interconnect votes active-only
+Also needed: cmdline fw_devlink.sync_state=timeout, CPU deep idle during suspend.
+
+diff -uNr a/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi.dts b/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi.dts
+--- a/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi.dts	2026-11-26 11:10:26.892482928 +0100
++++ b/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi.dts	2026-11-26 11:10:26.865201462 +0100
+@@ -8,6 +8,28 @@
+  * on this board (SPMI transaction failed reading its REVID).
+  */
+ #include "pm8150l.dtsi"
++#include <dt-bindings/interconnect/qcom,icc.h>
++
++/*
++ * CPU -> DDR bandwidth (scaled by cpufreq) as an active-only vote, like the
++ * bwmon nodes and downstream. sm8250.dtsi uses tag 0 (= always), which keeps
++ * the CPUs' last DDR/SHUB vote in the RPMh sleep set, so DDR never sleeps
++ * and the SoC never reaches CX collapse / AOSS sleep in standby (rpmh trace
++ * 2026-11-26: MC0/SH0/SH4/ACV still voted at the sleep flush).
++ */
++#define GTS7_CPU_ICC							\
++	interconnects = <&gem_noc MASTER_AMPSS_M0 QCOM_ICC_TAG_ACTIVE_ONLY	\
++			 &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ACTIVE_ONLY>,	\
++			<&epss_l3 MASTER_OSM_L3_APPS &epss_l3 SLAVE_OSM_L3>
++
++&cpu0 { GTS7_CPU_ICC; };
++&cpu1 { GTS7_CPU_ICC; };
++&cpu2 { GTS7_CPU_ICC; };
++&cpu3 { GTS7_CPU_ICC; };
++&cpu4 { GTS7_CPU_ICC; };
++&cpu5 { GTS7_CPU_ICC; };
++&cpu6 { GTS7_CPU_ICC; };
++&cpu7 { GTS7_CPU_ICC; };
+ 
+ /*
+  * The PSCI rail-power-collapse states hang CPUs with Samsung's firmware
+diff -uNr a/drivers/clk/qcom/camcc-sm8250.c b/drivers/clk/qcom/camcc-sm8250.c
+--- a/drivers/clk/qcom/camcc-sm8250.c	2026-11-26 11:10:26.766295080 +0100
++++ b/drivers/clk/qcom/camcc-sm8250.c	2026-11-26 11:10:26.805193143 +0100
+@@ -385,8 +385,14 @@
+ 	{ P_BI_TCXO, 0 },
+ };
+ 
++/*
++ * Only cam_cc_xo_clk_src uses this, and it feeds the critical cam_cc_gdsc_clk.
++ * Taking the active-only XO (as downstream camcc-kona does) keeps that
++ * always-on clock from voting XO on in the RPMh sleep set, which would block
++ * XO shutdown (AOSS sleep) for the whole SoC.
++ */
+ static const struct clk_parent_data cam_cc_parent_data_6[] = {
+-	{ .fw_name = "bi_tcxo" },
++	{ .fw_name = "bi_tcxo_ao" },
+ };
+ 
+ static const struct freq_tbl ftbl_cam_cc_bps_clk_src[] = {
+diff -uNr a/drivers/clk/qcom/dispcc-sm8250.c b/drivers/clk/qcom/dispcc-sm8250.c
+--- a/drivers/clk/qcom/dispcc-sm8250.c	2026-11-26 11:10:26.890793695 +0100
++++ b/drivers/clk/qcom/dispcc-sm8250.c	2026-11-26 11:10:26.841539954 +0100
+@@ -147,8 +147,16 @@
+ 	{ P_DISP_CC_PLL1_OUT_MAIN, 4 },
+ };
+ 
++/*
++ * Only disp_cc_mdss_ahb_clk_src uses this. The DSI PHY keeps its "iface"
++ * (AHB) clock prepared for its whole lifetime (pm_clk), so with the normal
++ * XO as parent the RPMh sleep set always voted XO on, even in standby with
++ * the display off. The AHB clock only serves CPU register access, so the
++ * active-only XO is enough; the display PLLs still hold XO while it scans
++ * out. (Global-name fallback: the DT gives this block no bi_tcxo_ao input.)
++ */
+ static const struct clk_parent_data disp_cc_parent_data_3[] = {
+-	{ .fw_name = "bi_tcxo" },
++	{ .fw_name = "bi_tcxo_ao", .name = "bi_tcxo_ao" },
+ 	{ .hw = &disp_cc_pll1.clkr.hw },
+ };
+ 
+diff -uNr a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+--- a/drivers/pci/controller/dwc/pcie-qcom.c	2026-11-26 11:10:26.793214487 +0100
++++ b/drivers/pci/controller/dwc/pcie-qcom.c	2026-11-26 11:10:26.830089070 +0100
+@@ -2506,6 +2506,20 @@
+ DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1000, qcom_fixup_class);
+ DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1001, qcom_fixup_class);
+ 
++/*
++ * Galaxy Tab S7+: the Wi-Fi chip (QCA6390) is soldered to PCIe0, but the Root
++ * Port advertises Hot-Plug Capable. Without native pciehp that makes
++ * pci_bridge_d3_possible() refuse D3 for the port, so system suspend never
++ * puts the link into L2/D3cold and the controller, PHY and their XO clocks
++ * stay on (the SoC never reaches AOSS sleep). There is nothing to hot-plug.
++ */
++static void qcom_fixup_gts7_no_hotplug(struct pci_dev *dev)
++{
++	if (of_machine_is_compatible("samsung,gts7xlwifi"))
++		dev->is_hotplug_bridge = dev->is_pciehp = 0;
++}
++DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_QCOM, 0x010b, qcom_fixup_gts7_no_hotplug);
++
+ static const struct dev_pm_ops qcom_pcie_pm_ops = {
+ 	NOIRQ_SYSTEM_SLEEP_PM_OPS(qcom_pcie_suspend_noirq, qcom_pcie_resume_noirq)
+ };
+diff -uNr a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c	2026-11-26 11:10:26.780651347 +0100
++++ b/drivers/ufs/host/ufs-qcom.c	2026-11-26 11:10:26.818456925 +0100
+@@ -356,6 +356,15 @@
+ {
+ 	int err;
+ 
++	/*
++	 * Called again on every ungate from hibern8 and on resume while the
++	 * clocks may still be on; without this check each call leaked one
++	 * prepare/enable of all UFS clocks, so they (and GPLL0 -> XO) were
++	 * never released, not even in system suspend.
++	 */
++	if (host->is_lane_clks_enabled)
++		return 0;
++
+ 	err = clk_bulk_prepare_enable(host->num_clks, host->clks);
+ 	if (err)
+ 		return err;
+diff -uNr a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
+--- a/sound/soc/qcom/qdsp6/q6afe.c	2026-11-26 11:10:26.891953417 +0100
++++ b/sound/soc/qcom/qdsp6/q6afe.c	2026-11-26 11:10:26.853888351 +0100
+@@ -396,6 +396,8 @@
+ 	wait_queue_head_t wait;
+ 	struct list_head port_list;
+ 	spinlock_t port_list_lock;
++	/* DSP client handle of the last vote per LPASS core HW block id */
++	u32 lpass_hw_handle[8];
+ };
+ 
+ struct afe_port_cmd_device_start {
+@@ -1036,6 +1038,8 @@
+ 				wake_up(&afe->wait);
+ 			}
+ 			break;
++		case AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST:
++			break;
+ 		default:
+ 			dev_err(afe->dev, "Unknown cmd 0x%x\n",	res->opcode);
+ 			break;
+@@ -1043,8 +1047,18 @@
+ 	}
+ 		break;
+ 	case AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
++		/*
++		 * The payload is the client handle the DSP wants back in the
++		 * devote request, not a status. It was never kept, so every
++		 * devote failed (error 0x1 for cmd 0x100f6), the LPASS core
++		 * votes piled up and the ADSP - and with it the whole SoC -
++		 * never went to sleep again.
++		 */
++		if (hdr->token < ARRAY_SIZE(afe->lpass_hw_handle))
++			afe->lpass_hw_handle[hdr->token] =
++				*(const u32 *)data->payload;
+ 		afe->result.opcode = hdr->opcode;
+-		afe->result.status = res->status;
++		afe->result.status = 0;
+ 		wake_up(&afe->wait);
+ 		break;
+ 	default:
+@@ -1961,6 +1975,8 @@
+ 			       AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST);
+ 	if (ret)
+ 		dev_err(afe->dev, "AFE failed to vote (%d)\n", hw_block_id);
++	else if (hw_block_id < ARRAY_SIZE(afe->lpass_hw_handle))
++		*client_handle = afe->lpass_hw_handle[hw_block_id];
+ 
+ 	return ret;
+ }

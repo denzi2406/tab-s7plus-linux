@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Ninth bring-up step for the Galaxy Tab S7+: stage 8 with the display
+ * pipeline enabled (MDSS, DSI0 and its PHY, AMSA24VU01 panel). The panel
+ * driver takes over the panel the bootloader lit; simpledrm keeps the boot
+ * console until msm replaces it.
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage8.dts"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 9";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	status = "okay";
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+};

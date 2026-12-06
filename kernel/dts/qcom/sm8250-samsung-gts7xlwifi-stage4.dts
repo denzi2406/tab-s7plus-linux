@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Fourth bring-up step for the Galaxy Tab S7+: stage 3 (display via simpledrm,
+ * touch, S Pen, Adreno 650) plus Wi-Fi: PCIe0 with the QCA6390 and its PMU.
+ * The DSPs and Bluetooth stay off.
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage3.dts"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 4";
+};
+
+&pcie0 {
+	status = "okay";
+};
+
+&pcie0_phy {
+	status = "okay";
+};
+
+&qca6390_pmu {
+	status = "okay";
+};

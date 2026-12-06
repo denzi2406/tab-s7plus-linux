@@ -1,0 +1,278 @@
+From: Galaxy Tab S7+ bring-up
+Subject: [PATCH 0019] gts7: BCM47531 GNSS on QUP0 SE3 (DT stage 15) + nSTDBY line driver
+
+The Tab S7+ GNSS receiver is a Broadcom BCM47531 (host-based: Samsung's
+closed gpsd runs the position engine). Wiring from the stock kernel
+(drivers/gps/sec_gps_bcm4753.c, dts/samsung/drivers/gps_bcm47531.dtsi):
+QUP0 SE3 4-wire UART (gpio119 CTS, gpio120 RTS, gpio121 TX, gpio122 RX,
+921600 baud), GPS_PWR_EN = the chip's nSTDBY on gpio91, host interrupt
+gpio55. No supplies are switched by the stock driver.
+
+- sm8250-samsung-gts7xlwifi-stage15.dts: stage 14 + a uart3 node for SE3
+  (sm8250.dtsi has only i2c3/spi3 there), alias serial1 (/dev/ttyHS1), and a
+  "samsung,gts7-gps" node with the two GPIOs.
+- drivers/samsung/gts7_gps.c: gives Samsung's gpsd its GpioNStdbyPath file,
+  /sys/devices/platform/gps/nstandby (plus host_wake, read-only). Low at
+  probe, removal and power-off.
+
+Verified 2026-12-03 on kernel #64 + stage15 (8576ff13): gpsd loads the chip
+patch (Asic 0x38010007), NMEA flows, satellites tracked indoors; on demand
+through gts7-nmea-hub, geoclue and gpsd (user space in mainline/gnss).
+---
+--- a/drivers/samsung/Makefile
++++ b/drivers/samsung/Makefile
+@@ -39,6 +39,8 @@
+ obj-$(CONFIG_SEC_GTS7_POWER) += gts7_pon.o
+ # USB host/device role from the USB-C stack to dwc3
+ obj-$(CONFIG_SEC_GTS7_POWER) += gts7_usb_role.o
++# nSTDBY line of the BCM47531 GNSS receiver for Samsung's gpsd
++obj-$(CONFIG_SEC_GTS7_POWER) += gts7_gps.o
+ sec-gts7-power-y := sec_gts7_power.o \
+ 		    mfd/max77705.o mfd/max77705-irq.o \
+ 		    battery/max77705_fuelgauge.o battery/max77705_charger.o \
+--- a/drivers/samsung/gts7_gps.c
++++ b/drivers/samsung/gts7_gps.c
+@@ -0,0 +1,141 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Galaxy Tab S7+: power line of the Broadcom BCM47531 GNSS receiver.
++ *
++ * The chip sits on QUP uart12 (gpio34/35, 921600 baud, no flow control).
++ * Its nSTDBY input is gpio91 (stock "gps_en", driven by Samsung's
++ * "samsung,exynos54xx-bcm4753" driver through /sys/class/sec/gps/GPS_PWR_EN),
++ * gpio55 is the chip's host interrupt (stock "gps_int"). Samsung's gpsd
++ * writes "1"/"0" to the file named by GpioNStdbyPath in its gps.xml; this
++ * driver gives it such a file:
++ *
++ *   /sys/devices/platform/gps/nstandby    1: chip running, 0: standby
++ *   /sys/devices/platform/gps/host_wake   level of the chip's interrupt line
++ *
++ * The line is low (standby) at probe, at removal and at power-off.
++ */
++
++#include <linux/device.h>
++#include <linux/gpio/consumer.h>
++#include <linux/kstrtox.h>
++#include <linux/module.h>
++#include <linux/mod_devicetable.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++
++struct gts7_gps {
++	struct gpio_desc *nstdby;
++	struct gpio_desc *host_wake;
++	struct mutex lock;
++	bool on;
++};
++
++static ssize_t nstandby_show(struct device *dev, struct device_attribute *attr,
++			     char *buf)
++{
++	struct gts7_gps *gps = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", gps->on);
++}
++
++static ssize_t nstandby_store(struct device *dev, struct device_attribute *attr,
++			      const char *buf, size_t count)
++{
++	struct gts7_gps *gps = dev_get_drvdata(dev);
++	bool on;
++	int ret;
++
++	ret = kstrtobool(buf, &on);
++	if (ret)
++		return ret;
++
++	mutex_lock(&gps->lock);
++	if (on != gps->on) {
++		gpiod_set_value_cansleep(gps->nstdby, on);
++		gps->on = on;
++		dev_dbg(dev, "nSTDBY %d\n", on);
++	}
++	mutex_unlock(&gps->lock);
++
++	return count;
++}
++static DEVICE_ATTR_RW(nstandby);
++
++static ssize_t host_wake_show(struct device *dev, struct device_attribute *attr,
++			      char *buf)
++{
++	struct gts7_gps *gps = dev_get_drvdata(dev);
++
++	if (!gps->host_wake)
++		return -ENODEV;
++	return sysfs_emit(buf, "%d\n", gpiod_get_value_cansleep(gps->host_wake));
++}
++static DEVICE_ATTR_RO(host_wake);
++
++static struct attribute *gts7_gps_attrs[] = {
++	&dev_attr_nstandby.attr,
++	&dev_attr_host_wake.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(gts7_gps);
++
++static void gts7_gps_off(struct gts7_gps *gps)
++{
++	mutex_lock(&gps->lock);
++	gpiod_set_value_cansleep(gps->nstdby, 0);
++	gps->on = false;
++	mutex_unlock(&gps->lock);
++}
++
++static int gts7_gps_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct gts7_gps *gps;
++
++	gps = devm_kzalloc(dev, sizeof(*gps), GFP_KERNEL);
++	if (!gps)
++		return -ENOMEM;
++	mutex_init(&gps->lock);
++
++	gps->nstdby = devm_gpiod_get(dev, "nstdby", GPIOD_OUT_LOW);
++	if (IS_ERR(gps->nstdby))
++		return dev_err_probe(dev, PTR_ERR(gps->nstdby), "nstdby GPIO\n");
++	gps->host_wake = devm_gpiod_get_optional(dev, "host-wake", GPIOD_IN);
++	if (IS_ERR(gps->host_wake))
++		return dev_err_probe(dev, PTR_ERR(gps->host_wake), "host-wake GPIO\n");
++
++	platform_set_drvdata(pdev, gps);
++	dev_info(dev, "BCM47531 GNSS power line ready (standby)\n");
++	return 0;
++}
++
++static void gts7_gps_remove(struct platform_device *pdev)
++{
++	gts7_gps_off(platform_get_drvdata(pdev));
++}
++
++static void gts7_gps_shutdown(struct platform_device *pdev)
++{
++	gts7_gps_off(platform_get_drvdata(pdev));
++}
++
++static const struct of_device_id gts7_gps_of_match[] = {
++	{ .compatible = "samsung,gts7-gps" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, gts7_gps_of_match);
++
++static struct platform_driver gts7_gps_driver = {
++	.driver = {
++		.name = "gts7-gps",
++		.of_match_table = gts7_gps_of_match,
++		.dev_groups = gts7_gps_groups,
++	},
++	.probe = gts7_gps_probe,
++	.remove = gts7_gps_remove,
++	.shutdown = gts7_gps_shutdown,
++};
++module_platform_driver(gts7_gps_driver);
++
++MODULE_DESCRIPTION("Galaxy Tab S7+ BCM47531 GNSS standby line");
++MODULE_LICENSE("GPL");
+--- a/arch/arm64/boot/dts/qcom/Makefile
++++ b/arch/arm64/boot/dts/qcom/Makefile
+@@ -379,6 +379,7 @@
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-samsung-gts7xlwifi-stage12.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-samsung-gts7xlwifi-stage13.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-samsung-gts7xlwifi-stage14.dtb
++dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-samsung-gts7xlwifi-stage15.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-samsung-r8q.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-samsung-x1q.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-sony-xperia-edo-pdx203.dtb
+--- a/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-stage15.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-stage15.dts
+@@ -0,0 +1,89 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Galaxy Tab S7+ stage 15: stage 14 plus the GNSS receiver.
++ *
++ * Broadcom BCM47531 on QUP0 SE3 (stock qcom,qup_uart@98c000, alias uart3,
++ * "UART for GPS"): 4-wire UART, gpio119 CTS, gpio120 RTS, gpio121 TX,
++ * gpio122 RX, 921600 baud. GPS_PWR_EN (the chip's nSTDBY) is gpio91, the
++ * chip's host interrupt gpio55 (stock drivers/gps/sec_gps_bcm4753.c and
++ * gps_bcm47531.dtsi: the driver only drives gpio91, no supplies).
++ * Samsung's gpsd runs the receiver from user space; gts7_gps.ko gives it the
++ * nSTDBY line. sm8250.dtsi has no UART node for SE3, so it is added here,
++ * like uart6. Normal (non-console) GENI port: /dev/ttyHS1.
++ */
++#include "sm8250-samsung-gts7xlwifi-stage14.dts"
++
++/ {
++	aliases {
++		serial1 = &uart3;
++	};
++
++	gps {
++		compatible = "samsung,gts7-gps";
++		nstdby-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
++		host-wake-gpios = <&tlmm 55 GPIO_ACTIVE_HIGH>;
++		pinctrl-0 = <&gts7_gps_default>;
++		pinctrl-names = "default";
++	};
++};
++
++&qupv3_id_0 {
++	uart3: serial@98c000 {
++		compatible = "qcom,geni-uart";
++		reg = <0 0x0098c000 0 0x4000>;
++		clock-names = "se";
++		clocks = <&gcc GCC_QUPV3_WRAP0_S3_CLK>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&gts7_gps_uart_default>;
++		interrupts = <GIC_SPI 604 IRQ_TYPE_LEVEL_HIGH>;
++		power-domains = <&rpmhpd RPMHPD_CX>;
++		operating-points-v2 = <&qup_opp_table>;
++		interconnects = <&qup_virt MASTER_QUP_CORE_0 0 &qup_virt SLAVE_QUP_CORE_0 0>,
++				<&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_QUP_0 0>;
++		interconnect-names = "qup-core",
++				     "qup-config";
++		status = "okay";
++	};
++};
++
++&tlmm {
++	gts7_gps_default: gts7-gps-default-state {
++		en-pins {
++			pins = "gpio91";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++
++		int-pins {
++			pins = "gpio55";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++	};
++
++	/* stock qupv3_se3_ctsrx / _rts / _tx (active state) */
++	gts7_gps_uart_default: gts7-gps-uart-default-state {
++		cts-rx-pins {
++			pins = "gpio119", "gpio122";
++			function = "qup3";
++			drive-strength = <2>;
++			bias-disable;
++		};
++
++		rts-pins {
++			pins = "gpio120";
++			function = "qup3";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++
++		tx-pins {
++			pins = "gpio121";
++			function = "qup3";
++			drive-strength = <2>;
++			bias-pull-up;
++		};
++	};
++};

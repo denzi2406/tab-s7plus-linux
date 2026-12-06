@@ -1,0 +1,615 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/dts-v1/;
+
+#include "sm8250-samsung-common.dtsi"
+/*
+ * No pm8150b.dtsi: the stock DT disables pm8150b@2 and SID 2 does not answer
+ * on this board (SPMI transaction failed reading its REVID).
+ */
+#include "pm8150l.dtsi"
+#include <dt-bindings/interconnect/qcom,icc.h>
+
+/*
+ * CPU -> DDR bandwidth (scaled by cpufreq) as an active-only vote, like the
+ * bwmon nodes and downstream. sm8250.dtsi uses tag 0 (= always), which keeps
+ * the CPUs' last DDR/SHUB vote in the RPMh sleep set, so DDR never sleeps
+ * and the SoC never reaches CX collapse / AOSS sleep in standby (rpmh trace
+ * 2026-11-26: MC0/SH0/SH4/ACV still voted at the sleep flush).
+ */
+#define GTS7_CPU_ICC							\
+	interconnects = <&gem_noc MASTER_AMPSS_M0 QCOM_ICC_TAG_ACTIVE_ONLY	\
+			 &mc_virt SLAVE_EBI_CH0 QCOM_ICC_TAG_ACTIVE_ONLY>,	\
+			<&epss_l3 MASTER_OSM_L3_APPS &epss_l3 SLAVE_OSM_L3>
+
+&cpu0 { GTS7_CPU_ICC; };
+&cpu1 { GTS7_CPU_ICC; };
+&cpu2 { GTS7_CPU_ICC; };
+&cpu3 { GTS7_CPU_ICC; };
+&cpu4 { GTS7_CPU_ICC; };
+&cpu5 { GTS7_CPU_ICC; };
+&cpu6 { GTS7_CPU_ICC; };
+&cpu7 { GTS7_CPU_ICC; };
+
+/*
+ * The PSCI rail-power-collapse states hang CPUs with Samsung's firmware
+ * (2026-10-19: CPU7 stopped answering even the NMI IPI after ~5 minutes,
+ * RCU stalls everywhere else). Keep them listed but off by default, as on
+ * the Galaxy S20 FE; WFI stays available.
+ */
+&little_cpu_sleep_0 {
+	samsung,r8q-cpuidle-off;
+};
+
+&big_cpu_sleep_0 {
+	samsung,r8q-cpuidle-off;
+};
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi)";
+	compatible = "samsung,gts7xlwifi", "qcom,sm8250";
+	chassis-type = "tablet";
+
+	aliases {
+		/* qcom_geni_serial refuses a port without an alias ("Invalid line") */
+		serial0 = &uart6;
+	};
+
+	/*
+	 * Samsung-specific carveouts of the stock kernel (same addresses in the
+	 * stock DT). The UEFI memory map hands them to Linux as normal RAM, but
+	 * Samsung's hypervisor (uH/RKP) and TrustZone own them. Suspected cause
+	 * of the lost-core hangs: a CPU stops in EL2/EL3 with its interrupts
+	 * pending (GICR: awake, SGIs and the timer PPI pending, nothing active).
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		samsung_sec_debug_mem: memory@9f000000 {
+			reg = <0x0 0x9f000000 0x0 0x800000>;
+			no-map;
+		};
+
+		samsung_ss_plog_mem: memory@9f800000 {
+			reg = <0x0 0x9f800000 0x0 0x200000>;
+			no-map;
+		};
+
+		samsung_hdm_mem: memory@9fb00000 {
+			reg = <0x0 0x9fb00000 0x0 0x1000>;
+			no-map;
+		};
+
+		samsung_kaslr_mem: memory@a0001000 {
+			reg = <0x0 0xa0001000 0x0 0x1000>;
+			no-map;
+		};
+
+		samsung_tima_mem: memory@b0100000 {
+			reg = <0x0 0xb0100000 0x0 0x100000>;
+			no-map;
+		};
+
+		samsung_rkp_mem: memory@b0200000 {
+			reg = <0x0 0xb0200000 0x0 0x200000>;
+			no-map;
+		};
+
+		/*
+		 * The hypervisor's stage-2 tables do not let the HLOS execute
+		 * this range (right above tima/rkp), and a core that tries is
+		 * parked in EL2 for good (the "lost core" hangs; HYP FATAL
+		 * "Instruction abort from EL0, Permission fault 2nd level" at
+		 * 0xb087d000, 2026-11-25). Stock uses it as normal RAM. Found
+		 * by executing a RET from EL0 in one page of every 2 MB block
+		 * of 0xa0000000-0xdfffffff (2026-11-27): the same blocks are
+		 * blocked on every boot, everything else executes. Not no-map:
+		 * plain reserved RAM like the 1 GB that was reserved before.
+		 */
+		gts7_hypxn_mem: memory@b0400000 {
+			reg = <0x0 0xb0400000 0x0 0x1800000>;
+		};
+
+		/*
+		 * No samsung_rdx_bootdev_mem (173 MB at 0x100000000): stock
+		 * marks it "no-ship", reserved only by debug builds; the
+		 * shipped firmware leaves it as normal RAM.
+		 */
+	};
+
+	qca6390_pmu: qca6390-pmu {
+		compatible = "qcom,qca6390-pmu";
+
+		pinctrl-0 = <&wlan_en_state>, <&bt_en_state>;
+		pinctrl-names = "default";
+
+		vddaon-supply = <&vreg_s6a_0p95>;
+		vddpmu-supply = <&vreg_s6a_0p95>;
+		vddrfa0p95-supply = <&vreg_s6a_0p95>;
+		vddrfa1p3-supply = <&vreg_s8c_1p35>;
+		vddrfa1p9-supply = <&vreg_s5a_1p9>;
+		vddpcie1p3-supply = <&vreg_s8c_1p35>;
+		vddpcie1p9-supply = <&vreg_s5a_1p9>;
+		vddio-supply = <&vreg_s4a_1p8>;
+
+		wlan-enable-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
+		bt-enable-gpios = <&tlmm 76 GPIO_ACTIVE_HIGH>;
+
+		regulators {
+			vreg_pmu_rfa_cmn: ldo0 {
+				regulator-name = "vreg_pmu_rfa_cmn";
+			};
+
+			vreg_pmu_aon_0p59: ldo1 {
+				regulator-name = "vreg_pmu_aon_0p59";
+			};
+
+			vreg_pmu_wlcx_0p8: ldo2 {
+				regulator-name = "vreg_pmu_wlcx_0p8";
+			};
+
+			vreg_pmu_wlmx_0p85: ldo3 {
+				regulator-name = "vreg_pmu_wlmx_0p85";
+			};
+
+			vreg_pmu_btcmx_0p85: ldo4 {
+				regulator-name = "vreg_pmu_btcmx_0p85";
+			};
+
+			vreg_pmu_rfa_0p8: ldo5 {
+				regulator-name = "vreg_pmu_rfa_0p8";
+			};
+
+			vreg_pmu_rfa_1p2: ldo6 {
+				regulator-name = "vreg_pmu_rfa_1p2";
+			};
+
+			vreg_pmu_rfa_1p7: ldo7 {
+				regulator-name = "vreg_pmu_rfa_1p7";
+			};
+
+			vreg_pmu_pcie_0p9: ldo8 {
+				regulator-name = "vreg_pmu_pcie_0p9";
+			};
+
+			vreg_pmu_pcie_1p8: ldo9 {
+				regulator-name = "vreg_pmu_pcie_1p8";
+			};
+		};
+	};
+
+	/* "wacom_avdd" downstream: 3.3 V supply of the S Pen digitizer */
+	vreg_spen_3p3: regulator-spen-3p3 {
+		compatible = "regulator-fixed";
+		regulator-name = "spen_3p3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&tlmm 93 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&spen_ldo_en>;
+		pinctrl-names = "default";
+	};
+
+	/* "octa-vdd" downstream: GPIO-switched supply of the AMOLED panel */
+	vreg_panel_vci: regulator-panel-vci {
+		compatible = "regulator-fixed";
+		regulator-name = "panel_vci";
+		gpio = <&tlmm 135 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		/*
+		 * Left on by the bootloader, which already lit the panel; the
+		 * panel driver holds it from probe on. Not always-on: the
+		 * powered panel draws ~300 mA even in sleep mode, so it is
+		 * switched off while the panel is off (power_off), as on stock.
+		 */
+		regulator-boot-on;
+		pinctrl-0 = <&panel_vci_en>;
+		pinctrl-names = "default";
+	};
+};
+
+&apps_rsc {
+	regulators-0 {
+		/* stock pins S5A at 2.04 V (min == max == init) */
+		vreg_s5a_1p9: smps5 {
+			regulator-name = "vreg_s5a_1p9";
+			regulator-min-microvolt = <2040000>;
+			regulator-max-microvolt = <2040000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_s6a_0p95: smps6 {
+			regulator-name = "vreg_s6a_0p95";
+			regulator-min-microvolt = <950000>;
+			regulator-max-microvolt = <1128000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
+		 * Stock asks for 3.300 V, which is not on this PLDO's 8 mV grid
+		 * (1.504 V + n * 8 mV); with min == max the regulator core then
+		 * rejects the rail and takes all of regulators-0 down with it.
+		 * 3.304 V is the selector the hardware ends up on anyway.
+		 */
+		vreg_l13a_3p3: ldo13 {
+			regulator-name = "vreg_l13a_3p3";
+			regulator-min-microvolt = <3304000>;
+			regulator-max-microvolt = <3304000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l14a_1p8: ldo14 {
+			regulator-name = "vreg_l14a_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			/* panel VDDIO, lit by the bootloader; keep it during bring-up */
+			regulator-boot-on;
+			regulator-always-on;
+		};
+	};
+
+	/* pm8150l (RPMh id "c"); S8C feeds the QCA6390 PMU */
+	regulators-1 {
+		compatible = "qcom,pm8150l-rpmh-regulators";
+		qcom,pmic-id = "c";
+
+		vdd-s8-supply = <&vph_pwr>;
+
+		vreg_s8c_1p35: smps8 {
+			regulator-name = "vreg_s8c_1p35";
+			regulator-min-microvolt = <1350000>;
+			regulator-max-microvolt = <1400000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+/*
+ * Wi-Fi: QCA6390 on PCIe0 with ath11k, power-sequenced by the qca6390-pmu
+ * (WLAN_EN gpio90, BT_EN gpio76 - same as the Galaxy S20 FE). Board data comes
+ * from the stock vendor partition (bdwlan.elf).
+ */
+&pcie0 {
+	/*
+	 * WAKE# moves to the Wi-Fi node below (the controller driver never
+	 * used it). Referenced from both nodes, gpiolib treats gpio81 as a
+	 * shared GPIO, and its proxy lookup oopses on the NULL consumer of
+	 * pci_configure_of_wake_gpio() (7.3-rc7), killing the PCI scan.
+	 */
+	/delete-property/ wake-gpios;
+	status = "okay";
+};
+
+&pcie0_phy {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+	status = "okay";
+};
+
+&pcieport0 {
+	wifi@0 {
+		compatible = "pci17cb,1101";
+		reg = <0x10000 0x0 0x0 0x0 0x0>;
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+		vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
+		vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
+
+		/*
+		 * WAKE# (stock pcie0 wake-gpio, pull-up in pcie0_default_state):
+		 * the PCI core turns it into the device's wake IRQ, so WoWLAN
+		 * can wake the system from s2idle.
+		 */
+		wake-gpios = <&tlmm 81 GPIO_ACTIVE_LOW>;
+	};
+};
+
+/*
+ * DSPs and GPU with the Samsung-signed firmware from the stock NON-HLOS image
+ * (squashed to .mbn). As on the Galaxy S20 FE, loading the GPU zap shader into
+ * the DT carveout is expected to make Samsung's TZ reset the SoC: load msm with
+ * r8q_zap_dyn=1 (patch 0002) and keep r8q_zap_secvid as fallback (patch 0001).
+ */
+&adsp {
+	firmware-name = "qcom/sm8250/Samsung/gts7xlwifi/adsp.mbn";
+	status = "okay";
+};
+
+&cdsp {
+	firmware-name = "qcom/sm8250/Samsung/gts7xlwifi/cdsp.mbn";
+	status = "okay";
+};
+
+&slpi {
+	firmware-name = "qcom/sm8250/Samsung/gts7xlwifi/slpi.mbn";
+	status = "okay";
+};
+
+&gmu {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8250/Samsung/gts7xlwifi/a650_zap.mbn";
+};
+
+&gpi_dma0 {
+	status = "okay";
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+/*
+ * Touchscreen bus. Samsung's XBL leaves this SE with FIFO disabled and its GPI
+ * channels TZ-owned; i2c-qcom-geni needs r8q_force_fifo=1 (patch from the
+ * r8q mainline port), same as on the Galaxy S20 FE.
+ */
+&i2c5 {
+	status = "okay";
+
+	touchscreen@49 {
+		compatible = "samsung,fts1ba90a";
+		reg = <0x49>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <15 IRQ_TYPE_LEVEL_LOW>;
+
+		avdd-supply = <&vreg_l13a_3p3>;
+		vdd-supply = <&vreg_l14a_1p8>;
+
+		pinctrl-0 = <&ts_int_default>;
+		pinctrl-names = "default";
+
+		/*
+		 * The controller reports in the panel's portrait orientation
+		 * (0..1751 x 0..2799); the display is landscape. Same mapping as
+		 * Droidian's libinput matrix "0 1 0 -1 0 1".
+		 */
+		touchscreen-inverted-x;
+		touchscreen-swapped-x-y;
+	};
+};
+
+&gpi_dma2 {
+	status = "okay";
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+/* Bluetooth part of the QCA6390, 4-wire UART on SE6 (gpio16-19), BT_EN via the PMU */
+&uart6 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,qca6390-bt";
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddbtcmx-supply = <&vreg_pmu_btcmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+	};
+};
+
+/* S Pen digitizer (Wacom W9021, Samsung epen firmware) */
+&i2c17 {
+	status = "okay";
+
+	digitizer@56 {
+		compatible = "samsung,w9021-epen";
+		reg = <0x56>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <136 IRQ_TYPE_LEVEL_LOW>;
+
+		avdd-supply = <&vreg_spen_3p3>;
+		/* Flash write enable, held low so the firmware is never touched */
+		fwe-gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&spen_int_default &spen_pdct_default &spen_fwe_default>;
+		pinctrl-names = "default";
+
+		/*
+		 * Raw digitizer coordinates already match the landscape panel
+		 * (Samsung's swap/invert and Droidian's libinput matrix cancel out).
+		 */
+		touchscreen-x-mm = <267>;
+		touchscreen-y-mm = <167>;
+	};
+};
+
+/*
+ * Display pipeline for the AMSA24VU01 panel: single DSI (DSI0), 4 lanes,
+ * command mode with DSC. Left disabled until the panel driver has been
+ * tested; the bootloader framebuffer is used meanwhile. To test, set
+ * &mdss, &mdss_dsi0 and &mdss_dsi0_phy to "okay".
+ */
+&mdss {
+	status = "disabled";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l9a_1p2>;
+	status = "disabled";
+
+	panel@0 {
+		compatible = "samsung,amsa24vu01";
+		reg = <0>;
+
+		vddio-supply = <&vreg_l14a_1p8>;
+		vci-supply = <&vreg_panel_vci>;
+		reset-gpios = <&tlmm 82 GPIO_ACTIVE_LOW>;
+		tcon-ready-gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-0 = <&panel_reset_n &panel_tcon_ready &mdss_dsi0_te>;
+		pinctrl-names = "default";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l5a_0p88>;
+	status = "disabled";
+};
+
+/*
+ * The panel (S6TUUM3 / AMSA24VU01, dual-DSI command mode with DSC) is
+ * landscape-native at 2800x1752; the bootloader leaves its splash in
+ * cont_splash_mem at 0x9c000000.
+ */
+&framebuffer {
+	width = <2800>;
+	height = <1752>;
+	stride = <(2800 * 4)>;
+
+	/*
+	 * Keep the panel rails the bootloader enabled alive while simpledrm
+	 * scans out; otherwise the unused-regulator cleanup turns the panel off.
+	 */
+	vddio-supply = <&vreg_l14a_1p8>;
+	vci-supply = <&vreg_panel_vci>;
+
+	/*
+	 * Keep MDSS_GDSC on while the bootloader's DPU scans out of this
+	 * buffer (from sam-bee/r8q-arch); clocks are covered by the dispcc
+	 * protected-clocks below, so no clocks here.
+	 */
+	power-domains = <&dispcc MDSS_GDSC>;
+};
+
+/*
+ * Register dispcc but never touch its clocks, so the scanout the
+ * bootloader set up keeps running (from sam-bee/r8q-arch).
+ */
+&dispcc {
+	protected-clocks = <0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19
+			    20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37
+			    38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55
+			    56 57>;
+};
+
+/* Volume up sits on PM8150L GPIO 3 here, not PM8150 GPIO 3 as on the S20. */
+&gpio_keys {
+	pinctrl-0 = <&vol_up_n_l>;
+
+	key-vol-up {
+		gpios = <&pm8150l_gpios 3 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&tlmm {
+	panel_tcon_ready: panel-tcon-ready-state {
+		pins = "gpio26";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	mdss_dsi0_te: mdss-dsi0-te-state {
+		pins = "gpio66";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	panel_reset_n: panel-reset-n-state {
+		pins = "gpio82";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	bt_en_state: bt-en-state {
+		pins = "gpio76";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	wlan_en_state: wlan-en-state {
+		pins = "gpio90";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	spen_fwe_default: spen-fwe-default-state {
+		pins = "gpio6";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	spen_pdct_default: spen-pdct-default-state {
+		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	spen_ldo_en: spen-ldo-en-state {
+		pins = "gpio93";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	spen_int_default: spen-int-default-state {
+		pins = "gpio136";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	ts_int_default: ts-int-default-state {
+		pins = "gpio15";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	panel_vci_en: panel-vci-en-state {
+		pins = "gpio135";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&pm8150l_gpios {
+	vol_up_n_l: vol-up-n-state {
+		pins = "gpio3";
+		function = "normal";
+		power-source = <0>;
+		input-enable;
+		bias-pull-up;
+	};
+};

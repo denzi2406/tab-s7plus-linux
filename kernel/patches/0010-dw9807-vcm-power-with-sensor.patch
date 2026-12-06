@@ -1,0 +1,215 @@
+Subject: [PATCH] media: i2c: dw9807-vcm: power the lens with its sensor, not on open
+
+libcamera opens the lens subdev when it enumerates the cameras and keeps it
+open for as long as it runs; PipeWire/WirePlumber runs it all the time. The
+driver powered the VCM on open, so the coil was driven at the focus position
+for as long as the system was awake, and every system suspend/resume ramped
+the lens down and up again.
+
+If a sensor names the lens in "lens-focus", link the lens to it with a
+runtime PM device link instead: the lens is powered while the sensor is
+(streaming plus its autosuspend delay). Focus writes while it is powered down
+only update the position the resume ramp moves to. Without such a sensor
+nothing changes.
+
+The DW9808 (ringing control) also stays busy for ~14 ms after every move,
+longer than dw9807_set_dac() polls, so every other step of the suspend ramp
+failed ("VCM is busy"). Ramp down with ringing control off, as resume ramps
+up.
+
+Tested on the Galaxy Tab S7+ (SM8250, S5K3M5 + DW9808): lens and its LDO off
+while WirePlumber holds the subdev, on while the rear camera streams (chip
+reads back the focus position 250), off again 1 s after; no busy warnings.
+System current with the screen dark, awake: 158 instead of 185 mA (fuel gauge
+ISYS, 2x 150 s each), i.e. ~28 mA saved whenever the camera is not in use.
+
+--- a/drivers/media/i2c/dw9807-vcm.c
++++ b/drivers/media/i2c/dw9807-vcm.c
+@@ -6,6 +6,7 @@
+ #include <linux/i2c.h>
+ #include <linux/iopoll.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <media/v4l2-ctrls.h>
+@@ -67,6 +68,8 @@
+ 	struct regulator_bulk_data supplies[DW9807_NUM_SUPPLIES];
+ 	const struct dw9807_data *data;
+ 	u16 current_val;
++	/* Sensor whose runtime PM powers the lens (device link), or NULL */
++	struct device *sensor;
+ };
+ 
+ static inline struct dw9807_device *sd_to_dw9807_vcm(
+@@ -141,9 +144,19 @@
+ 
+ 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE) {
+ 		struct i2c_client *client = v4l2_get_subdevdata(&dev_vcm->sd);
++		int ret;
+ 
+ 		dev_vcm->current_val = ctrl->val;
+-		return dw9807_set_dac(client, ctrl->val);
++		if (!dev_vcm->sensor)
++			return dw9807_set_dac(client, ctrl->val);
++
++		/* Powered down: runtime resume moves the lens there */
++		if (pm_runtime_get_if_active(&client->dev) <= 0)
++			return 0;
++		ret = dw9807_set_dac(client, ctrl->val);
++		pm_runtime_put(&client->dev);
++
++		return ret;
+ 	}
+ 
+ 	return -EINVAL;
+@@ -155,12 +168,16 @@
+ 
+ static int dw9807_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+ {
++	if (sd_to_dw9807_vcm(sd)->sensor)
++		return 0;
++
+ 	return pm_runtime_resume_and_get(sd->dev);
+ }
+ 
+ static int dw9807_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+ {
+-	pm_runtime_put(sd->dev);
++	if (!sd_to_dw9807_vcm(sd)->sensor)
++		pm_runtime_put(sd->dev);
+ 
+ 	return 0;
+ }
+@@ -200,9 +217,36 @@
+ 	return 0;
+ }
+ 
++/*
++ * The sensor naming this lens in "lens-focus". libcamera keeps the lens
++ * subdev open for as long as it runs (PipeWire: always), so powering the lens
++ * on open would drive the coil at the focus position all the time; with a
++ * runtime PM device link the lens is powered while the sensor is.
++ */
++static struct device *dw9807_find_sensor(struct device *dev)
++{
++	struct device_node *np, *lens;
++	struct i2c_client *sensor;
++
++	for_each_node_with_property(np, "lens-focus") {
++		lens = of_parse_phandle(np, "lens-focus", 0);
++		of_node_put(lens);
++		if (lens != dev->of_node)
++			continue;
++
++		sensor = of_find_i2c_device_by_node(np);
++		of_node_put(np);
++
++		return sensor ? &sensor->dev : ERR_PTR(-EPROBE_DEFER);
++	}
++
++	return NULL;
++}
++
+ static int dw9807_probe(struct i2c_client *client)
+ {
+ 	struct dw9807_device *dw9807_dev;
++	struct device *sensor;
+ 	unsigned int i;
+ 	int rval;
+ 
+@@ -222,10 +266,15 @@
+ 		return dev_err_probe(&client->dev, rval,
+ 				     "failed to get supply regulators\n");
+ 
++	sensor = dw9807_find_sensor(&client->dev);
++	if (IS_ERR(sensor))
++		return dev_err_probe(&client->dev, PTR_ERR(sensor),
++				     "sensor not there yet\n");
++
+ 	/* The chip is powered for probe and powered down via runtime PM */
+ 	rval = regulator_bulk_enable(DW9807_NUM_SUPPLIES, dw9807_dev->supplies);
+ 	if (rval)
+-		return rval;
++		goto err_put_sensor;
+ 	usleep_range(DW9807_PD_DELAY_US, DW9807_PD_DELAY_US + 100);
+ 
+ 	v4l2_i2c_subdev_init(&dw9807_dev->sd, client, &dw9807_ops);
+@@ -242,20 +291,41 @@
+ 
+ 	dw9807_dev->sd.entity.function = MEDIA_ENT_F_LENS;
+ 
+-	rval = v4l2_async_register_subdev(&dw9807_dev->sd);
+-	if (rval < 0)
+-		goto err_cleanup;
++	/* Before the subdev node exists: open checks for the link */
++	if (sensor) {
++		if (device_link_add(sensor, &client->dev,
++				    DL_FLAG_STATELESS | DL_FLAG_PM_RUNTIME)) {
++			dw9807_dev->sensor = sensor;
++		} else {
++			dev_warn(&client->dev, "no link to %s, powered while open\n",
++				 dev_name(sensor));
++			put_device(sensor);
++			sensor = NULL;
++		}
++	}
+ 
+ 	pm_runtime_set_active(&client->dev);
+ 	pm_runtime_enable(&client->dev);
++
++	rval = v4l2_async_register_subdev(&dw9807_dev->sd);
++	if (rval < 0)
++		goto err_pm;
++
+ 	pm_runtime_idle(&client->dev);
+ 
+ 	return 0;
+ 
++err_pm:
++	pm_runtime_disable(&client->dev);
++	pm_runtime_set_suspended(&client->dev);
++	if (sensor)
++		device_link_remove(sensor, &client->dev);
+ err_cleanup:
+ 	v4l2_ctrl_handler_free(&dw9807_dev->ctrls_vcm);
+ 	media_entity_cleanup(&dw9807_dev->sd.entity);
+ 	regulator_bulk_disable(DW9807_NUM_SUPPLIES, dw9807_dev->supplies);
++err_put_sensor:
++	put_device(sensor);
+ 
+ 	return rval;
+ }
+@@ -265,6 +335,11 @@
+ 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+ 	struct dw9807_device *dw9807_dev = sd_to_dw9807_vcm(sd);
+ 
++	if (dw9807_dev->sensor) {
++		device_link_remove(dw9807_dev->sensor, &client->dev);
++		put_device(dw9807_dev->sensor);
++	}
++
+ 	pm_runtime_disable(&client->dev);
+ 	if (!pm_runtime_status_suspended(&client->dev)) {
+ 		regulator_bulk_disable(DW9807_NUM_SUPPLIES,
+@@ -286,8 +361,20 @@
+ 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+ 	struct dw9807_device *dw9807_dev = sd_to_dw9807_vcm(sd);
+ 	const char tx_data[2] = { DW9807_CTL_ADDR, DW9807_CTL_POWER_DOWN };
++	const char ring_off[2] = { DW9807_CTL_ADDR, 0x00 };
+ 	int ret, val;
+ 
++	/*
++	 * With ringing control on, every move keeps the chip busy for ~14 ms,
++	 * longer than dw9807_set_dac() waits: ramp down without it, as resume
++	 * ramps up.
++	 */
++	if (dw9807_dev->data) {
++		ret = i2c_master_send(client, ring_off, sizeof(ring_off));
++		if (ret < 0)
++			dev_err(dev, "I2C write CTL fail ret = %d\n", ret);
++	}
++
+ 	for (val = dw9807_dev->current_val & ~(DW9807_CTRL_STEPS - 1);
+ 	     val >= 0; val -= DW9807_CTRL_STEPS) {
+ 		ret = dw9807_set_dac(client, val);

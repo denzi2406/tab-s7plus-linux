@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Galaxy Tab S7+: NMEA hub between Samsung's Broadcom gpsd and Linux.
+
+Samsung's gpsd (gts7-gnss.service) writes NMEA into the FIFO
+/run/gts7-gnss/nmea. This hub hands it to every client of
+  /run/gts7-gnss/nmea.sock   (geoclue: [network-nmea] nmea-socket=)
+  127.0.0.1:10110            (Linux gpsd: tcp://127.0.0.1:10110)
+and runs the receiver only on demand: gts7-gnss.service is started when the
+first client connects and stopped IDLE_S seconds after the last one left.
+While clients are connected it is restarted if it stopped (after standby:
+the service conflicts with sleep.target).
+"""
+import os
+import selectors
+import socket
+import stat
+import subprocess
+import time
+
+DIR = '/run/gts7-gnss'
+FIFO = DIR + '/nmea'
+SOCK = DIR + '/nmea.sock'
+TCP = ('127.0.0.1', 10110)
+UNIT = 'gts7-gnss.service'
+IDLE_S = 30
+CHECK_S = 10
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def systemctl(*args):
+    return subprocess.run(['systemctl', *args], capture_output=True, text=True)
+
+
+def main():
+    os.makedirs(DIR, exist_ok=True)
+    if not os.path.exists(FIFO) or not stat.S_ISFIFO(os.stat(FIFO).st_mode):
+        try:
+            os.unlink(FIFO)
+        except FileNotFoundError:
+            pass
+        os.mkfifo(FIFO, 0o600)
+    # O_RDWR: never EOF when gpsd exits, gpsd's open never blocks
+    fifo = os.open(FIFO, os.O_RDWR | os.O_NONBLOCK)
+
+    try:
+        os.unlink(SOCK)
+    except FileNotFoundError:
+        pass
+    us = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    us.bind(SOCK)
+    os.chmod(SOCK, 0o666)
+    us.listen(8)
+    ts = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ts.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ts.bind(TCP)
+    ts.listen(8)
+
+    sel = selectors.DefaultSelector()
+    sel.register(fifo, selectors.EVENT_READ, 'fifo')
+    sel.register(us, selectors.EVENT_READ, 'listen')
+    sel.register(ts, selectors.EVENT_READ, 'listen')
+    clients = {}		# socket -> name
+    buf = b''
+    idle_since = time.monotonic()
+    running = False
+    last_check = 0.0
+
+    def drop(c, why):
+        log('client %s gone (%s), %d left' % (clients.get(c), why, len(clients) - 1))
+        sel.unregister(c)
+        clients.pop(c, None)
+        c.close()
+
+    log('listening on %s and %s:%d' % (SOCK, *TCP))
+    while True:
+        for key, _ in sel.select(timeout=CHECK_S / 2):
+            if key.data == 'listen':
+                c, addr = key.fileobj.accept()
+                c.setblocking(False)
+                name = addr if isinstance(addr, str) and addr else (
+                    '%s:%d' % addr if isinstance(addr, tuple) else 'unix')
+                clients[c] = name
+                sel.register(c, selectors.EVENT_READ, 'client')
+                log('client %s connected, %d total' % (name, len(clients)))
+            elif key.data == 'client':
+                c = key.fileobj
+                try:
+                    if not c.recv(4096):	# clients only listen; EOF = gone
+                        drop(c, 'closed')
+                except OSError as e:
+                    drop(c, e.strerror)
+            else:
+                try:
+                    data = os.read(fifo, 65536)
+                except BlockingIOError:
+                    continue
+                buf += data
+                *lines, buf = buf.split(b'\n')
+                out = b''.join(l.rstrip(b'\r') + b'\r\n' for l in lines
+                               if l.startswith(b'$'))
+                if not out:
+                    continue
+                for c in list(clients):
+                    try:
+                        c.sendall(out)
+                    except (BlockingIOError, OSError) as e:
+                        drop(c, 'send: %s' % e)
+
+        now = time.monotonic()
+        if clients:
+            idle_since = now
+            if now - last_check >= CHECK_S or not running:
+                last_check = now
+                if systemctl('is-active', '--quiet', UNIT).returncode:
+                    log('clients waiting: starting %s' % UNIT)
+                    systemctl('start', '--no-block', UNIT)
+                running = True
+        elif running and now - idle_since >= IDLE_S:
+            log('no clients for %d s: stopping %s' % (IDLE_S, UNIT))
+            systemctl('stop', '--no-block', UNIT)
+            running = False
+
+
+if __name__ == '__main__':
+    main()

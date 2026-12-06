@@ -1,0 +1,31 @@
+#!/bin/sh
+# Galaxy Tab S7+: USB NCM network gadget to the PC (same setup as the
+# initramfs, gts7-bringup/initramfs/init). With USB 3 the device controller
+# (dwc3) waits for the QMP combo PHY module and appears only after the root
+# switch, so the initramfs finds no UDC; this runs from usb-gadget.target
+# when the UDC shows up. Does nothing if the gadget is already bound.
+# usb-gadget.target can be reached before the UDC exists, and in USB host
+# mode (dock, hub) there is none at all: 80-gts7-usb-gadget.rules starts this
+# again whenever a UDC appears (dwc3 re-adds it after each host phase).
+G=/sys/kernel/config/usb_gadget/g1
+for i in $(seq 15); do
+	udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+	[ -n "$udc" ] && break
+	sleep 1
+done
+[ -n "$udc" ] || { echo "no UDC (USB host mode?), waiting for udev"; exit 0; }
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+[ -n "$(cat $G/UDC 2>/dev/null)" ] && { echo "gadget already bound"; exit 0; }
+
+mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/ncm.usb0 || exit 1
+# Fixed, locally administered MACs: the PC side is always enx027337000002.
+echo 02:73:37:00:00:01 > $G/functions/ncm.usb0/dev_addr 2>/dev/null
+echo 02:73:37:00:00:02 > $G/functions/ncm.usb0/host_addr 2>/dev/null
+echo 0x1d6b > $G/idVendor
+echo 0x0104 > $G/idProduct
+echo "gts7xlwifi-mainline" > $G/strings/0x409/product
+echo "Samsung" > $G/strings/0x409/manufacturer
+echo "gts7xl0001" > $G/strings/0x409/serialnumber
+echo "ncm" > $G/configs/c.1/strings/0x409/configuration
+[ -e $G/configs/c.1/ncm.usb0 ] || ln -s $G/functions/ncm.usb0 $G/configs/c.1/
+echo "$udc" > $G/UDC && echo "gadget bound to $udc"

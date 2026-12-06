@@ -1,0 +1,32 @@
+#!/bin/sh
+# Galaxy Tab S7+: run Samsung's Broadcom gpsd (Android 13 vendor binary) in a
+# minimal bionic tree (/opt/gts7-gnss, built by tools/gnss/make-gnss-root.sh).
+# Private mount namespace, chroot with only null/zero/(u)random and the GPS
+# UART in /dev: no binder devices, so Android's service lookups give up at
+# once instead of waiting forever. NMEA comes out of the FIFO
+# /run/gts7-gnss/nmea; gpsd keeps its state (almanac, last position) in
+# /var/lib/gts7-gnss.
+#   gts7-gnss-run [job]   job from gps-linux.xml, default Periodic
+R=/opt/gts7-gnss
+JOB=${1:-Periodic}
+mkdir -p /run/gts7-gnss /var/lib/gts7-gnss/log
+[ -p /run/gts7-gnss/nmea ] || { rm -f /run/gts7-gnss/nmea; mkfifo -m 644 /run/gts7-gnss/nmea; }
+export R JOB
+exec unshare -m --propagation private sh -c '
+set -e
+mount -t tmpfs -o mode=755,size=1m gnssdev $R/dev
+for n in null zero random urandom; do touch $R/dev/$n; mount --bind /dev/$n $R/dev/$n; done
+touch $R/dev/ttyGPS; mount --bind /dev/ttyHS1 $R/dev/ttyGPS
+# Android log socket, if a logd stand-in listens (fake-logd.py)
+if [ -S /run/gts7-gnss/logdw ]; then
+	mkdir -p $R/dev/socket; touch $R/dev/socket/logdw
+	mount --bind /run/gts7-gnss/logdw $R/dev/socket/logdw
+fi
+mount -t proc proc $R/proc
+mount --rbind /sys $R/sys
+mount --bind /run/gts7-gnss $R/run
+mount --bind /var/lib/gts7-gnss $R/data/vendor/gps
+cd /
+LD_LIBRARY_PATH=/apex/com.android.runtime/lib64/bionic:/apex/com.android.runtime/lib64:/apex/com.android.conscrypt/lib64:/system/lib64:/vendor/lib64 \
+	exec chroot $R /vendor/bin/hw/gpsd -c /vendor/etc/gnss/gps-linux.xml "$JOB"
+'

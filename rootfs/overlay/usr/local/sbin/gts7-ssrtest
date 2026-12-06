@@ -1,0 +1,68 @@
+#!/bin/sh
+# Tab S7+: one ADSP crash + recovery with everything logged to the console,
+# and so into the pstore console record (logs/pstore.txt on the ESP after the
+# next boot) if the recovery resets the tablet: kernel log level 8, consoles
+# on, every driver unbind/probe as a kprobe event printed to the log, debug
+# messages of remoteproc, glink, APR/q6afe and the LPASS drivers.
+#
+#   gts7-ssrtest [crash type]   0 mmu fault, 1 watchdog, 2 fatal error (default),
+#                               real: a real ADSP crash (gts7_adsp_crash.ko in /root,
+#                               tools-local/tablet-tests/adsp-crash)
+#
+# The crash is simulated: Linux runs its recovery (tear down, stop, restart)
+# while the DSP itself is fine. Up to kernel #60 this reset the tablet
+# (unclocked LPASS access, fixed in pm_clk_resume() for #61); since #61 the
+# audio comes back by itself (91-gts7-adsp-restart.rules).
+# Log: /var/log/gts7-standby/ssrtest.log
+TYPE=${1:-2}
+R=$(dirname "$(grep -lx adsp /sys/class/remoteproc/*/name)")
+N=${R##*/}
+T=/sys/kernel/tracing
+L=/var/log/gts7-standby/ssrtest.log; mkdir -p ${L%/*}
+
+echo "$(date +%T) === ssrtest: $N type $TYPE, state $(cat $R/state)" >> $L
+echo 8 > /proc/sys/kernel/printk
+echo N > /sys/module/printk/parameters/console_suspend
+echo 'p:gts7/unbind device_remove dev=+0(+0($arg1)):string' >> $T/kprobe_events
+echo 'p:gts7/probe really_probe dev=+0(+0($arg1)):string' >> $T/kprobe_events
+echo 1 > $T/events/gts7/enable
+echo 1 > /proc/sys/kernel/tracepoint_printk
+MODS="qcom_q6v5_pas qcom_q6v5 qcom_common qcom_glink qcom_glink_smem apr
+	snd_q6afe snd_q6afe_clocks snd_q6afe_dai snd_q6asm snd_q6adm snd_q6routing
+	snd_soc_lpass_va_macro snd_soc_lpass_macro_common pinctrl_lpass_lpi
+	pinctrl_sm8250_lpass_lpi r8q_cs35l41_card"
+dyndbg() {	# dyndbg +p|-p
+	for m in $MODS; do
+		[ -d /sys/module/$m ] && echo "module $m $1" > /sys/kernel/debug/dynamic_debug/control
+	done
+	echo "file drivers/remoteproc/* $1" > /sys/kernel/debug/dynamic_debug/control
+}
+dyndbg +p
+echo enabled > $R/recovery
+echo disabled > $R/coredump
+sync
+
+echo "gts7-ssrtest: crash $N" > /dev/kmsg
+if [ "$TYPE" = real ]; then
+	insmod /root/gts7_adsp_crash.ko	# sends the bad DRV command at load
+else
+	echo $TYPE > /sys/kernel/debug/remoteproc/$N/crash
+fi
+for i in $(seq 1 60); do
+	sleep 1
+	[ "$(cat $R/state)" = running ] && [ $i -ge 10 ] && break
+done
+echo "gts7-ssrtest: $N $(cat $R/state) after $i s" > /dev/kmsg
+sleep 10
+[ "$TYPE" = real ] && rmmod gts7_adsp_crash
+
+echo 0 > /proc/sys/kernel/tracepoint_printk
+echo 0 > $T/events/gts7/enable
+echo '-:gts7/unbind' >> $T/kprobe_events
+echo '-:gts7/probe' >> $T/kprobe_events
+dyndbg -p
+echo Y > /sys/module/printk/parameters/console_suspend
+echo 3 > /proc/sys/kernel/printk
+echo "$(date +%T) $N $(cat $R/state) after $i s; sound cards: $(grep -c . /proc/asound/cards)" >> $L
+dmesg | sed -n '/gts7-ssrtest: crash/,$p' | grep -vE "gts7/(unbind|probe)" | grep -iE "remoteproc|adsp|apr|q6|lpass|va.macro|lpi|card|error|fail" | head -40 >> $L
+sync

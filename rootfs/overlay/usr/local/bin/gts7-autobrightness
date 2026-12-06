@@ -1,0 +1,655 @@
+#!/usr/bin/env python3
+# Galaxy Tab S7+: automatic screen brightness from the ambient light sensor
+# (VEML3328 on the SLPI, via libssc and iio-sensor-proxy), the way the stock
+# firmware (T970XXS7DXH1, One UI 5.1) does it. Plasma 6.8 has no ambient
+# light support, so this sets the internal display's brightness through
+# PowerDevil (org.kde.ScreenBrightness), which keeps the slider in sync.
+#
+# Ported from the stock framework: the curve and thresholds are its
+# framework-res values, the logic follows services.jar's
+# AutomaticBrightnessController (ambient lux from a weighted ring buffer,
+# lux hysteresis with debounce), BrightnessMappingStrategy.SimpleMappingStrategy
+# with Samsung's UserOffsetManager (slider changes shift the curve around the
+# current lux) and DisplayPowerController's slow ramp in HLG space.
+# Brightness values are the stock platform levels 0..255, which the panel
+# driver maps to the panel like stock (kernel #53 on, max_brightness 255).
+#
+# PowerDevil's own changes (dimming on idle, profile brightness) are not
+# taken as a user preference; while the display is dimmed nothing is
+# adjusted. The sensor is released during suspend.
+#
+#   gts7-autobrightness [-v]    -v: log every reading and change
+
+import bisect
+import math
+import sys
+
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+SENSOR = ("net.hadess.SensorProxy", "/net/hadess/SensorProxy", "net.hadess.SensorProxy")
+BRIGHTNESS = ("org.kde.ScreenBrightness", "/org/kde/ScreenBrightness", "org.kde.ScreenBrightness")
+DISPLAY_IFACE = "org.kde.ScreenBrightness.Display"
+CONTEXT = "gts7-autobrightness"
+POWERDEVIL = "(internal)"
+BACKLIGHT = "/sys/class/backlight/ae94000.dsi.0/max_brightness"
+
+# --- stock configuration ---------------------------------------------------
+
+# config_autoBrightnessLevels / config_autoBrightnessLcdBacklightValues
+LUX_LEVELS = [1, 5, 6, 50, 100, 500, 1500, 3000, 4999, 5000, 19999, 20000]
+LEVELS = [6, 6, 6, 11, 79, 95, 141, 183, 200, 219, 255, 255, 255]
+# config_Hysteresis{Bright,Dark}{Input,Output}Lux
+BRIGHT_IN = [0, 5, 10, 15, 50, 100, 200, 500, 1000, 2000, 2999, 3000, 4999, 5000,
+             29999, 30000, 39999, 40000, 49999, 50000, 99999, 100000]
+BRIGHT_OUT = [5, 22, 65, 108, 250, 300, 600, 1500, 3000, 6000, 6000, 10000, 10000, 40000,
+              40000, 60000, 60000, 80000, 80000, 100000, 100000, 999999]
+DARK_IN = [0, 4, 49, 50, 100, 200, 500, 1000, 2000, 2999, 3000, 3999, 4000, 4999, 5000,
+           9999, 10000, 19999, 20000, 29999, 30000, 39999, 40000, 49999, 50000]
+DARK_OUT = [-1, 0, 0, 5, 6, 20, 50, 200, 400, 400, 500, 500, 600, 600, 800,
+            800, 2000, 2000, 3000, 3000, 4000, 4000, 5000, 5000, 8000]
+# AutomaticBrightnessController hard-codes the debounce (the config's
+# 4000/8000 ms are not used); the horizons are the AOSP defaults
+BRIGHTENING_DEBOUNCE_MS = 1000
+DARKENING_DEBOUNCE_MS = 2000
+HORIZON_SHORT_MS = 2000
+HORIZON_LONG_MS = 10000
+SENSOR_RATE_MS = 250		# config_autoBrightnessLightSensorRate
+USER_LUX_HORIZON_MS = 600	# setScreenBrightnessByUser
+HBM_LUX = 40000.0		# config_autoBrightnessHbmAmbientLux = -1
+LUX_NO_PERCEPTIBLE = 3.0
+RAMP_MS = 16
+# the slider reports every step while dragged; Android adds the user point
+# when it is released
+USER_SETTLE_MS = 1000
+
+VERBOSE = "-v" in sys.argv[1:]
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def now_ms():
+    return GLib.get_monotonic_time() // 1000
+
+
+# BrightnessSynchronizer: platform level 1..255 <-> brightness 0..1
+def int_to_float(level):
+    return (level - 1) / 254
+
+
+def float_to_int(f):
+    return round(1 + 254 * min(max(f, 0.0), 1.0))
+
+
+# config_brightness_ramp_rate_slow, per second in HLG space
+RAMP_RATE_SLOW = int_to_float(60)
+
+
+# --- android.util.Spline ---------------------------------------------------
+
+class LinearSpline:
+    def __init__(self, x, y):
+        self.x, self.y = x, y
+        self.m = [(y[i + 1] - y[i]) / (x[i + 1] - x[i]) if x[i + 1] > x[i] else 0.0
+                  for i in range(len(x) - 1)]
+
+    def __call__(self, v):
+        x, y = self.x, self.y
+        if v <= x[0]:
+            return y[0]
+        if v >= x[-1]:
+            return y[-1]
+        i = bisect.bisect_right(x, v) - 1
+        return y[i] + self.m[i] * (v - x[i])
+
+
+class MonotoneCubicSpline:
+    def __init__(self, x, y):
+        n = len(x)
+        d = [(y[i + 1] - y[i]) / (x[i + 1] - x[i]) for i in range(n - 1)]
+        m = [d[0]] + [(d[i - 1] + d[i]) / 2 for i in range(1, n - 1)] + [d[-1]]
+        for i in range(n - 1):
+            if d[i] == 0:
+                m[i] = m[i + 1] = 0.0
+            else:
+                a, b = m[i] / d[i], m[i + 1] / d[i]
+                h = math.hypot(a, b)
+                if h > 3:
+                    m[i] *= 3 / h
+                    m[i + 1] *= 3 / h
+        self.x, self.y, self.m = x, y, m
+
+    def __call__(self, v):
+        x, y, m = self.x, self.y, self.m
+        if v <= x[0]:
+            return y[0]
+        if v >= x[-1]:
+            return y[-1]
+        i = bisect.bisect_right(x, v) - 1
+        if v == x[i]:
+            return y[i]
+        h = x[i + 1] - x[i]
+        t = (v - x[i]) / h
+        return ((y[i] * (1 + 2 * t) + h * m[i] * t) * (1 - t) * (1 - t) +
+                (y[i + 1] * (3 - 2 * t) + h * m[i + 1] * (t - 1)) * t * t)
+
+
+def create_spline(x, y):
+    if all(b >= a for a, b in zip(y, y[1:])):
+        return MonotoneCubicSpline(x, y)
+    return LinearSpline(x, y)
+
+
+class Hysteresis:
+    def __init__(self):
+        self.bright = create_spline(BRIGHT_IN, BRIGHT_OUT)
+        self.dark = create_spline(DARK_IN, DARK_OUT)
+
+    def brightening(self, lux):
+        return round(self.bright(lux))
+
+    def darkening(self, lux):
+        v = self.dark(lux)
+        return round(v) if v >= 0 else -1.0
+
+
+# --- SimpleMappingStrategy with Samsung's UserOffsetManager ----------------
+
+def permissible_minimum_ratio(a, b):
+    if a >= LUX_NO_PERCEPTIBLE or b >= LUX_NO_PERCEPTIBLE:
+        return math.exp((math.log(a + 0.25) - math.log(b + 0.25)) * 0.05)
+    return 1.0
+
+
+class UserPoint:
+    def __init__(self, lux, brightness, unadjusted):
+        self.lux = lux
+        self.offset = brightness - unadjusted
+        self.lower = min(lux / 2.5, lux - 10)
+        self.upper = max(lux * 2.5, lux + 10)
+
+    def covers(self, lux):
+        return self.lower <= lux <= self.upper
+
+
+class Mapping:
+    def __init__(self):
+        self.lux = [0.0] + [float(l) for l in LUX_LEVELS]
+        self.brightness = [int_to_float(v) for v in LEVELS]
+        self.default = create_spline(self.lux, self.brightness)
+        self.points = []
+        self.last_lux = 0.0
+        self.offsets = None
+        self.spline = self.default
+
+    def __call__(self, lux):
+        b = self.spline(lux)
+        return b if b <= 1.0 or lux >= HBM_LUX else 1.0
+
+    def add_user_point(self, lux, brightness):
+        if not 0 <= lux < HBM_LUX:
+            return
+        p = UserPoint(lux, brightness, self.default(lux))
+        self.points = [q for q in self.points if not p.covers(q.lux)] + [p]
+        self.last_lux = lux
+        self.update_offsets()
+        self.compute()
+
+    def clear(self):
+        self.points = []
+        self.offsets = None
+        self.compute()
+
+    def update_offsets(self):
+        pts = sorted(self.points, key=lambda p: p.lux)
+        xs, ys = [], []
+        for i, p in enumerate(pts):
+            if i == 0 or not pts[i - 1].covers(p.lower):
+                xs.append(p.lower)
+                ys.append(0.0)
+            xs.append(p.lux)
+            ys.append(p.offset)
+            if i == len(pts) - 1 or not pts[i + 1].covers(p.upper):
+                xs.append(p.upper)
+                ys.append(0.0)
+        self.offsets = (xs, ys)
+
+    def compute(self):
+        if not self.points:
+            self.spline = self.default
+            return
+        lux, br = list(self.lux), list(self.brightness)
+        off = LinearSpline(*self.offsets)
+        # plusOffsetBrightness
+        for i in range(len(br)):
+            if br[i] > 1.0:
+                break
+            br[i] = min(br[i] + off(lux[i]), 1.0)
+        # insertOffsetPoints
+        for x, o in zip(*self.offsets):
+            if 0.0 <= x < HBM_LUX:
+                lux, br = self.insert(lux, br, x, self.default(x) + o)
+        self.smooth(lux, br, bisect.bisect_left(lux, self.last_lux))
+        self.spline = create_spline(lux, br)
+
+    @staticmethod
+    def insert(lux, br, x, y):
+        i = bisect.bisect_left(lux, x)
+        if i < len(lux) and lux[i] == x:
+            br = br[:i] + [y] + br[i + 1:]
+        else:
+            lux, br = lux[:i] + [x] + lux[i:], br[:i] + [y] + br[i:]
+        return lux, br
+
+    @staticmethod
+    def smooth(lux, br, i):
+        if i >= len(lux):
+            return
+        px, py = lux[i], br[i]
+        for j in range(i + 1, len(lux)):
+            if lux[j] >= HBM_LUX:
+                break
+            py = min(max(br[j], py * permissible_minimum_ratio(lux[j], px)), 1.0)
+            br[j] = py
+            px = lux[j]
+        px, py = lux[i], br[i]
+        for j in range(i - 1, -1, -1):
+            if lux[j] < 0:
+                break
+            py = min(br[j], py * permissible_minimum_ratio(lux[j], px))
+            br[j] = py
+            px = lux[j]
+
+
+# --- AutomaticBrightnessController -----------------------------------------
+
+class AmbientLight:
+    def __init__(self):
+        self.samples = []	# (time ms, lux)
+
+    def prune(self, horizon):
+        while len(self.samples) > 1 and self.samples[1][0] <= horizon:
+            self.samples.pop(0)
+        if self.samples and self.samples[0][0] < horizon:
+            self.samples[0] = (horizon, self.samples[0][1])
+
+    def push(self, t, lux):
+        self.samples.append((t, lux))
+
+    def average(self, now, horizon):
+        # calculateAmbientLux: weights grow linearly towards now
+        if not self.samples:
+            return -1.0
+        start = now - horizon
+        first = 0
+        for i in range(1, len(self.samples)):
+            if self.samples[i][0] > start:
+                break
+            first = i
+
+        def integral(x):
+            return x * (0.5 * x + HORIZON_LONG_MS)
+
+        total = weighted = 0.0
+        end = 100
+        for i in range(len(self.samples) - 1, first - 1, -1):
+            t, lux = self.samples[i]
+            if i == first and t < start:
+                t = start
+            begin = t - now
+            w = integral(end) - integral(begin)
+            total += w
+            weighted += lux * w
+            end = begin
+        return weighted / total if total else -1.0
+
+    def brightening_since(self, threshold, now):
+        t = now
+        for st, lux in reversed(self.samples):
+            if lux < threshold:
+                break
+            t = st
+        return t
+
+    def darkening_since(self, threshold, now):
+        t = now
+        for st, lux in reversed(self.samples):
+            if lux > threshold:
+                break
+            t = st
+        return t
+
+
+# HLG transfer of BrightnessUtils, the space the ramp runs in
+def linear_to_gamma(v):
+    v *= 12
+    if v <= 1:
+        return math.sqrt(max(v, 0.0)) * 0.5
+    return 0.17883277 * math.log(v - 0.28466892) + 0.55991073
+
+
+def gamma_to_linear(v):
+    r = v * v / 0.25 if v <= 0.5 else math.exp((v - 0.55991073) / 0.17883277) + 0.28466892
+    return min(max(r, 0.0), 12.0) / 12
+
+
+class AutoBrightness:
+    def __init__(self):
+        self.system = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.session = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.me = self.session.get_unique_name()
+
+        self.mapping = Mapping()
+        self.hysteresis = Hysteresis()
+        self.ring = AmbientLight()
+        self.ambient = 0.0
+        self.ambient_valid = False
+        self.bright_threshold = 0.0
+        self.dark_threshold = 0.0
+        self.update_id = 0
+        self.user_id = 0
+        self.user_value = None
+
+        self.display = None	# D-Bus object path of the internal display
+        self.max = 10000
+        self.cur = None		# KDE brightness as last seen
+        self.dimmed = False
+        self.ramp_id = 0
+        self.ramp_gamma = None	# current ramp position (HLG)
+        self.ramp_target = None	# target brightness 0..1
+        self.ramp_time = 0
+
+        try:
+            with open(BACKLIGHT) as f:
+                if int(f.read()) != 255:
+                    log("backlight is not on the stock 0..255 scale (old kernel?): levels are approximate")
+        except (OSError, ValueError):
+            pass
+
+        self.session.signal_subscribe(BRIGHTNESS[0], BRIGHTNESS[2], None,
+                                      BRIGHTNESS[1], None, Gio.DBusSignalFlags.NONE,
+                                      self.on_brightness_signal)
+        Gio.bus_watch_name_on_connection(self.session, BRIGHTNESS[0],
+                                         Gio.BusNameWatcherFlags.NONE,
+                                         lambda *a: self.find_display(), None)
+
+        self.sensor = None
+        Gio.bus_watch_name_on_connection(self.system, SENSOR[0],
+                                         Gio.BusNameWatcherFlags.NONE,
+                                         self.on_sensor_appeared, self.on_sensor_vanished)
+        self.system.signal_subscribe("org.freedesktop.login1", "org.freedesktop.login1.Manager",
+                                     "PrepareForSleep", "/org/freedesktop/login1", None,
+                                     Gio.DBusSignalFlags.NONE, self.on_prepare_for_sleep)
+
+    # --- display ------------------------------------------------------------
+
+    def get_prop(self, path, iface, name):
+        r = self.session.call_sync(BRIGHTNESS[0], path, "org.freedesktop.DBus.Properties", "Get",
+                                   GLib.Variant("(ss)", (iface, name)), GLib.VariantType("(v)"),
+                                   Gio.DBusCallFlags.NONE, 2000, None)
+        return r.unpack()[0]
+
+    def find_display(self):
+        self.display = None
+        try:
+            for name in self.get_prop(BRIGHTNESS[1], BRIGHTNESS[2], "DisplaysDBusNames"):
+                path = BRIGHTNESS[1] + "/" + name
+                if self.get_prop(path, DISPLAY_IFACE, "IsInternal"):
+                    self.display = path
+                    self.max = self.get_prop(path, DISPLAY_IFACE, "MaxBrightness")
+                    self.cur = self.get_prop(path, DISPLAY_IFACE, "Brightness")
+                    log("internal display %s, brightness %d/%d" % (name, self.cur, self.max))
+                    break
+        except GLib.Error as e:
+            log("no brightness control yet: %s" % e.message)
+
+    def kde_to_float(self, value):
+        # slider at 0: the panel shows its floor, take it as level 1
+        return int_to_float(max(round(value * 255 / self.max), 1))
+
+    def level_to_kde(self, level):
+        return round(level * self.max / 255)
+
+    def on_brightness_signal(self, conn, sender, path, iface, signal, params):
+        if signal in ("DisplayAdded", "DisplayRemoved", "BrightnessRangeChanged"):
+            self.find_display()
+            return
+        if signal != "BrightnessChanged" or not self.display:
+            return
+        name, value, client, context = params.unpack()
+        if not self.display.endswith("/" + name):
+            return
+        old, self.cur = self.cur, value
+        if client == self.me:
+            return
+        if VERBOSE:
+            log("brightness %s -> %d by %s %r" % (old, value, client, context))
+        ctx = context.lower()
+        if client == POWERDEVIL and ctx != "brightness_key":
+            if "dim" in ctx or ctx == "idle":
+                # dimming on idle lowers it, the restore raises it again
+                self.dimmed = old is not None and value < old
+                if self.dimmed:
+                    self.stop_ramp()
+                else:
+                    self.update_auto_brightness()
+            else:
+                # profile brightness (charger plugged/unplugged): back to auto
+                self.dimmed = False
+                self.update_auto_brightness()
+            return
+        # the slider, the brightness keys or another client: a user data point
+        # once it has settled
+        self.dimmed = False
+        self.stop_ramp()
+        self.user_value = value
+        if self.user_id:
+            GLib.source_remove(self.user_id)
+        self.user_id = GLib.timeout_add(USER_SETTLE_MS, self.on_user_settled)
+
+    def on_user_settled(self):
+        self.user_id = 0
+        self.set_brightness_by_user(self.kde_to_float(self.user_value))
+        return False
+
+    def set_brightness_by_user(self, f):
+        if not self.ambient_valid:
+            return
+        lux = self.ring.average(now_ms(), USER_LUX_HORIZON_MS)
+        if not 0 <= lux < HBM_LUX and self.ambient >= HBM_LUX:
+            return
+        self.set_ambient(lux)
+        self.mapping.add_user_point(self.ambient, f)
+        log("user point: level %d at %.0f lux" % (float_to_int(f), self.ambient))
+
+    def set_kde(self, f):
+        value = self.level_to_kde(float_to_int(f))
+        if value == self.cur:
+            return
+        try:
+            self.session.call_sync(BRIGHTNESS[0], self.display, DISPLAY_IFACE,
+                                   "SetBrightnessWithContext",
+                                   GLib.Variant("(ius)", (value, 1, CONTEXT)), None,
+                                   Gio.DBusCallFlags.NONE, 2000, None)
+            self.cur = value
+        except GLib.Error as e:
+            log("cannot set the brightness: %s" % e.message)
+            self.stop_ramp()
+
+    # --- light sensor -------------------------------------------------------
+
+    def on_sensor_appeared(self, conn, name, owner):
+        self.sensor = Gio.DBusProxy.new_sync(self.system, Gio.DBusProxyFlags.NONE, None, *SENSOR)
+        self.sensor.connect("g-properties-changed", self.on_sensor_props)
+        self.claim()
+
+    def on_sensor_vanished(self, conn, name):
+        self.sensor = None
+
+    def claim(self):
+        if not self.sensor:
+            return
+        has = self.sensor.get_cached_property("HasAmbientLight")
+        if not has or not has.unpack():
+            log("no ambient light sensor")
+            return
+        try:
+            self.sensor.call_sync("ClaimLight", None, Gio.DBusCallFlags.NONE, 5000, None)
+        except GLib.Error as e:
+            log("ClaimLight failed: %s" % e.message)
+
+    def release(self):
+        if not self.sensor:
+            return
+        try:
+            self.sensor.call_sync("ReleaseLight", None, Gio.DBusCallFlags.NONE, 5000, None)
+        except GLib.Error:
+            pass
+
+    def on_prepare_for_sleep(self, conn, sender, path, iface, signal, params):
+        if params.unpack()[0]:
+            self.release()
+            self.stop_ramp()
+            if self.update_id:
+                GLib.source_remove(self.update_id)
+                self.update_id = 0
+        else:
+            # like a fresh sensor enable: the first reading sets the ambient lux
+            self.ring = AmbientLight()
+            self.ambient_valid = False
+            self.claim()
+
+    def on_sensor_props(self, proxy, changed, invalidated):
+        changed = changed.unpack()
+        if "HasAmbientLight" in changed:
+            self.claim()
+        if "LightLevel" not in changed:
+            return
+        unit = proxy.get_cached_property("LightLevelUnit")
+        if unit and unit.unpack() != "lux":
+            return
+        t = now_ms()
+        lux = max(float(changed["LightLevel"]), 0.0)
+        if VERBOSE:
+            log("light %.0f lux" % lux)
+        # handleLightSensorEvent / applyLightSensorMeasurement
+        self.ring.prune(t - HORIZON_LONG_MS)
+        self.ring.push(t, lux)
+        self.update_ambient_lux(t)
+
+    # --- AutomaticBrightnessController.updateAmbientLux ---------------------
+
+    def set_ambient(self, lux):
+        self.ambient = max(lux, 0.0)
+        self.bright_threshold = self.hysteresis.brightening(self.ambient)
+        self.dark_threshold = self.hysteresis.darkening(self.ambient)
+
+    def schedule_update(self, at):
+        if self.update_id:
+            GLib.source_remove(self.update_id)
+        self.update_id = GLib.timeout_add(max(at - now_ms(), 1), self.on_update_timer)
+
+    def on_update_timer(self):
+        self.update_id = 0
+        t = now_ms()
+        self.ring.prune(t - HORIZON_LONG_MS)
+        self.update_ambient_lux(t)
+        return False
+
+    def update_ambient_lux(self, t):
+        if not self.ambient_valid:
+            self.set_ambient(self.ring.average(t, HORIZON_SHORT_MS))
+            self.ambient_valid = True
+            self.update_auto_brightness()
+        next_bright = self.ring.brightening_since(self.bright_threshold, t) + BRIGHTENING_DEBOUNCE_MS
+        next_dark = self.ring.darkening_since(self.dark_threshold, t) + DARKENING_DEBOUNCE_MS
+        slow = self.ring.average(t, HORIZON_LONG_MS)
+        fast = self.ring.average(t, HORIZON_SHORT_MS)
+        brighten = (slow >= self.bright_threshold and fast >= self.bright_threshold and
+                    next_bright <= t)
+        darken = (slow <= self.dark_threshold and fast <= self.dark_threshold and next_dark <= t)
+        if brighten or darken:
+            if VERBOSE:
+                log("ambient %.0f -> %.0f lux (%s)" % (self.ambient, fast,
+                                                      "brightened" if brighten else "darkened"))
+            self.set_ambient(fast)
+            self.update_auto_brightness()
+            next_bright = self.ring.brightening_since(self.bright_threshold, t) + BRIGHTENING_DEBOUNCE_MS
+            next_dark = self.ring.darkening_since(self.dark_threshold, t) + DARKENING_DEBOUNCE_MS
+        nxt = min(next_bright, next_dark)
+        if nxt <= t:
+            nxt = t + SENSOR_RATE_MS
+        self.schedule_update(nxt)
+
+    def update_auto_brightness(self):
+        if (not self.ambient_valid or not self.display or self.cur is None or
+                self.dimmed or self.user_id):
+            return
+        target = int_to_float(float_to_int(self.mapping(self.ambient)))
+        if VERBOSE:
+            log("ambient %.0f lux (%d..%d) -> level %d" % (self.ambient, self.dark_threshold,
+                                                         self.bright_threshold, float_to_int(target)))
+        self.animate(target)
+
+    # --- DisplayPowerController ramp ------------------------------------------
+
+    def animate(self, target):
+        cur = self.kde_to_float(self.cur)
+        if self.ramp_id and self.ramp_target == target:
+            return
+        # a change of one level or less is applied at once
+        if abs(float_to_int(cur) - float_to_int(target)) <= 1 and not self.ramp_id:
+            self.set_kde(target)
+            return
+        if not self.ramp_id:
+            self.ramp_gamma = linear_to_gamma(cur)
+            self.ramp_time = now_ms()
+            self.ramp_id = GLib.timeout_add(RAMP_MS, self.ramp)
+        self.ramp_target = target
+
+    def ramp(self):
+        if self.dimmed or self.ramp_target is None or not self.display:
+            self.ramp_id = 0
+            return False
+        t = now_ms()
+        step = RAMP_RATE_SLOW * (t - self.ramp_time) / 1000
+        self.ramp_time = t
+        goal = linear_to_gamma(self.ramp_target)
+        if abs(goal - self.ramp_gamma) <= step:
+            self.ramp_gamma = goal
+        else:
+            self.ramp_gamma += math.copysign(step, goal - self.ramp_gamma)
+        done = self.ramp_gamma == goal
+        self.set_kde(self.ramp_target if done else gamma_to_linear(self.ramp_gamma))
+        if done:
+            self.ramp_id = 0
+            self.ramp_target = None
+            return False
+        return True
+
+    def stop_ramp(self):
+        if self.ramp_id:
+            GLib.source_remove(self.ramp_id)
+            self.ramp_id = 0
+        self.ramp_target = None
+
+
+def main():
+    try:
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+        signal_add = GLibUnix.signal_add
+    except (ValueError, ImportError):
+        signal_add = GLib.unix_signal_add
+    AutoBrightness()
+    loop = GLib.MainLoop()
+    signal_add(GLib.PRIORITY_DEFAULT, 15, loop.quit)
+    signal_add(GLib.PRIORITY_DEFAULT, 2, loop.quit)
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()

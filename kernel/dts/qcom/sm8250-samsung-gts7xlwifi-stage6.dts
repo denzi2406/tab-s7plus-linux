@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Sixth bring-up step for the Galaxy Tab S7+: stage 5 (display via simpledrm,
+ * touch, S Pen, Adreno 650, Wi-Fi, Bluetooth) plus speaker audio: the ADSP
+ * with Samsung's firmware in the stock carveout and the four CS35L41 amps on
+ * Primary TDM. CDSP and SLPI stay off.
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage5.dts"
+#include "sm8250-samsung-gts7xlwifi-audio.dtsi"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 6";
+};

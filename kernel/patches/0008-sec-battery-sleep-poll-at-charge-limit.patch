@@ -1,0 +1,30 @@
+Subject: [PATCH] power: sec_battery: long sleep polling also while held at the charge limit
+
+--- a/drivers/samsung/battery/sec_battery.c
++++ b/drivers/samsung/battery/sec_battery.c
+@@ -4423,11 +4423,13 @@
+  * Galaxy Tab S7+ on Linux: every polling alarm during suspend is a full
+  * wake-up (no Android-style dark resume), so poll less often while charging
+  * in sleep than the stock 30 s. The charger keeps the limits set while awake.
++ * The same holds for a charger held at the charge limit (not charging, the
++ * system runs from the charger): stock polls every 10 s there.
+  */
+ static unsigned int sleep_charging_poll = 300;
+ module_param(sleep_charging_poll, uint, 0644);
+ MODULE_PARM_DESC(sleep_charging_poll,
+-		 "Polling interval in seconds while charging in suspend (0 = stock interval)");
++		 "Polling interval in seconds while charging or held at the charge limit in suspend (0 = stock interval)");
+ 
+ static unsigned int sec_bat_get_polling_time(
+ 	struct sec_battery_info *battery)
+@@ -4493,6 +4495,10 @@
+ 			battery->health_check_count--;
+ 			battery->polling_time = 1;
+ 			battery->polling_short = false;
++		} else if (battery->polling_in_sleep && sleep_charging_poll &&
++			   battery->health == POWER_SUPPLY_HEALTH_GOOD) {
++			battery->polling_time = sleep_charging_poll;
++			battery->polling_short = false;
+ 		}
+ 		break;
+ 	}

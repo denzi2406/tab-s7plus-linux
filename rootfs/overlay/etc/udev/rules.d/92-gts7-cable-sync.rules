@@ -1,0 +1,2 @@
+# Galaxy Tab S7+: refresh UPower's view of the cable supplies (see the script)
+SUBSYSTEM=="power_supply", KERNEL=="battery", ACTION=="change", RUN+="/usr/local/sbin/gts7-cable-sync"

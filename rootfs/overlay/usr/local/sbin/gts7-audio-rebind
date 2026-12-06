@@ -1,0 +1,30 @@
+#!/bin/sh
+# Galaxy Tab S7+: audio after an ADSP restart (crash recovery). The LPASS pin
+# controller and the VA macro (microphones) take their clocks from the
+# ADSP's q6afe clock controller, which is a new device after the restart.
+# fw_devlink can only link them to the remoteproc (the controller's node
+# has no device until the ADSP is up), so nothing unbinds them and they
+# keep the old controller's clocks, which fail from then on. Binding the
+# pin controller again takes the VA macro and the sound card along (device
+# links); then the speaker path is set up again (gts7-audio.service).
+# Run by 91-gts7-adsp-restart.rules when the clock controller is back.
+LPI=33c0000.pinctrl
+D=/sys/bus/platform/devices/$LPI
+log() { logger -t gts7-audio-rebind "$*"; }
+
+if [ -e $D/driver ]; then
+	drv=$(basename "$(readlink $D/driver)")
+	echo $LPI > /sys/bus/platform/drivers/$drv/unbind
+	sleep 1
+	echo $LPI > /sys/bus/platform/drivers/$drv/bind
+fi
+for i in $(seq 20); do
+	grep -q Speakers /proc/asound/cards && break
+	sleep 1
+done
+if ! grep -q Speakers /proc/asound/cards; then
+	log "sound card not back after the ADSP restart"
+	exit 1
+fi
+systemctl restart gts7-audio.service
+log "audio bound again after an ADSP restart ($(systemctl is-active gts7-audio.service))"

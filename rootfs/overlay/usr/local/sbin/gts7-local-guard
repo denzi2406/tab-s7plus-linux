@@ -1,0 +1,178 @@
+#!/bin/bash
+# Galaxy Tab S7+: keep the locally patched builds that replace Arch package
+# files (camera, sensors, GPU stats) across pacman updates.
+#
+#   gts7-local-guard save    store the patched files as they are now (after
+#                            installing a new local build)
+#   gts7-local-guard status  saved vs installed versions, files intact?
+#   gts7-local-guard pre     pacman PreTransaction hook (targets on stdin)
+#   gts7-local-guard post    pacman PostTransaction hook (targets on stdin)
+#
+# After an update the saved files go back if the package kept its upstream
+# version (an Arch rebuild) and every library they need still resolves; the
+# package's own files are put back otherwise. A new upstream version needs a
+# rebuild from the patches: the hook says so in pacman's output and on the
+# desktop, and "status" keeps listing it.
+S=/var/lib/gts7-local
+. /usr/local/lib/gts7-user.sh
+
+# group: packages, what the patches do, how to rebuild
+PATCHED="libssc libcamera ksystemstats"
+pkgs() {
+	case $1 in
+	libssc) echo libssc ;;
+	libcamera) echo libcamera libcamera-ipa ;;
+	ksystemstats) echo ksystemstats ;;
+	esac
+}
+what() {
+	case $1 in
+	libssc) echo "sensors (auto-rotation, auto-brightness): NO_WAKEUP delivery + use-after-free fix" ;;
+	libcamera) echo "camera: Samsung sensor helpers, AGC/AWB patches, tuning (IPA modules signed with this build's key)" ;;
+	ksystemstats) echo "Adreno GPU usage in System Monitor" ;;
+	esac
+}
+rebuild() {	# the patches: userspace/patches/ in the repository, see docs/BUILDING.md
+	case $1 in
+	libssc) echo "rebuild libssc with its patches (libssc-*.patch), meson" ;;
+	libcamera) echo "rebuild libcamera with its patches (libcamera-*.patch), meson; it signs the IPA modules" ;;
+	ksystemstats) echo "rebuild the GPU plugin with ksystemstats-*-adreno-gpu.patch (ninja ksystemstats_plugin_gpu)" ;;
+	esac
+}
+
+ver() { pacman -Q "$1" 2>/dev/null | cut -d' ' -f2; }
+upstream() { echo "${1%-*}"; }	# epoch:pkgver without pkgrel
+
+# package files whose content differs from the package (pacman -Qkk)
+changed_files() {
+	pacman -Qkk "$@" 2>&1 >/dev/null |
+		sed -n 's/^warning: [^:]*: \(\/[^ ]*\) (SHA256 checksum mismatch)$/\1/p'
+}
+
+notify() {	# notify <text>: pacman output, journal, desktop
+	echo "==> gts7: $*"
+	logger -t gts7-local-guard "$*"
+	local uid; uid=$(id -u "$(gts7_user)" 2>/dev/null) || return 0
+	[ -S /run/user/$uid/bus ] || return 0
+	gts7_as_user notify-send -a "System update" -u critical "Tablet patches" "$*" 2>/dev/null || true
+}
+
+save() {
+	local g p f
+	for g in $PATCHED; do
+		rm -rf $S/$g.new
+		mkdir -p $S/$g.new/files
+		for p in $(pkgs $g); do
+			echo "$p $(ver $p)" >> $S/$g.new/versions
+		done
+		changed_files $(pkgs $g) > $S/$g.new/list
+		if [ ! -s $S/$g.new/list ]; then
+			echo "$g: no patched files installed, not saved"
+			rm -rf $S/$g.new
+			continue
+		fi
+		while read -r f; do
+			cp -a --parents "$f" $S/$g.new/files/
+		done < $S/$g.new/list
+		(cd $S/$g.new/files && sha256sum $(sed 's,^/,,' ../list)) > $S/$g.new/sha256
+		rm -rf $S/$g && mv $S/$g.new $S/$g
+		rm -f $S/$g.rebuild
+		echo "$g: saved $(wc -l < $S/$g/list) files ($(tr '\n' ' ' < $S/$g/versions))"
+	done
+}
+
+intact() {	# intact <group>: the installed files are the saved ones
+	(cd $S/$1/files && sed 's,  ,  /,' ../sha256 | sha256sum --quiet -c - >/dev/null 2>&1)
+}
+
+status() {
+	local g p
+	for g in $PATCHED; do
+		if [ ! -d $S/$g ]; then
+			echo "$g: nothing saved"
+			continue
+		fi
+		echo "$g: $(what $g)"
+		while read -r p v; do
+			echo "    $p: saved for $v, installed $(ver $p)"
+		done < $S/$g/versions
+		if intact $g; then
+			echo "    patched files in place"
+		elif [ -e $S/$g.rebuild ]; then
+			echo "    LOST, needs a rebuild: $(rebuild $g)"
+		else
+			echo "    patched files NOT in place"
+		fi
+	done
+}
+
+touched() {	# touched <group> <targets>: one of the group's packages is a target
+	local g=$1 p; shift
+	for p in $(pkgs $g); do
+		case " $* " in *" $p "*) return 0 ;; esac
+	done
+	return 1
+}
+
+same_upstream() {	# all of the group's packages kept their upstream version
+	local p v
+	while read -r p v; do
+		[ "$(upstream "$(ver $p)")" = "$(upstream "$v")" ] || return 1
+	done < $S/$1/versions
+}
+
+libs_resolve() {	# every shared object of the group finds its libraries
+	local f
+	while read -r f; do
+		ldd "$f" 2>&1 | grep -q 'not found' && return 1
+	done < $S/$1/list
+	return 0
+}
+
+restore() {
+	local g=$1 f
+	rm -rf $S/$g.pkg && mkdir -p $S/$g.pkg
+	while read -r f; do
+		cp -a --parents "$f" $S/$g.pkg/ 2>/dev/null
+	done < $S/$g/list
+	cp -a $S/$g/files/. /
+	if libs_resolve $g; then
+		rm -rf $S/$g.pkg
+		notify "$g $(ver $(pkgs $g | cut -d' ' -f1)): patched build restored"
+		return 0
+	fi
+	cp -a $S/$g.pkg/. /
+	rm -rf $S/$g.pkg
+	touch $S/$g.rebuild
+	notify "$g: the patched build does not fit the updated libraries, kept Arch's version. $(what $g) is lost until a rebuild: $(rebuild $g)"
+}
+
+case "$1" in
+save) save ;;
+status) status ;;
+pre)
+	targets=$(cat)
+	for g in $PATCHED; do
+		[ -d $S/$g ] && touched $g $targets || continue
+		echo "==> gts7: $g is updated: the patched build ($(what $g)) is put back afterwards if its upstream version stays"
+	done
+	;;
+post)
+	targets=$(cat)
+	for g in $PATCHED; do
+		[ -d $S/$g ] && touched $g $targets || continue
+		intact $g && continue
+		if same_upstream $g; then
+			restore $g
+		else
+			touch $S/$g.rebuild
+			notify "$g has a new version: the patched build is lost ($(what $g)). Rebuild: $(rebuild $g), then run gts7-local-guard save"
+		fi
+	done
+	;;
+*)
+	echo "usage: $0 save|status|pre|post" >&2
+	exit 2
+	;;
+esac
+exit 0

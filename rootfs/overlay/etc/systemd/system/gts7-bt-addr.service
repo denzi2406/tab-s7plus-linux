@@ -1,0 +1,12 @@
+[Unit]
+Description=Set the Galaxy Tab S7+ Bluetooth address from EFS
+After=bluetooth.service
+Requires=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gts7-bt-addr
+RemainAfterExit=yes
+
+[Install]
+WantedBy=bluetooth.target

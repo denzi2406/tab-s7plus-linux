@@ -1,0 +1,15 @@
+#!/bin/sh
+# Galaxy Tab S7+: tell the keyboard cover driver whether an external display
+# is connected. Upright in the cover's stand, the keyboard closed over the
+# screen reports "folded backward"; with a display connected that counts as a
+# closed lid (samsung-pogo-kbd backflip_is_lid, kernel #64 + 2026-12-02 module),
+# so KWin switches the panel off as with a closed laptop. Run by udev on DRM
+# hotplug and when the cover driver binds (91-gts7-dock-lid.rules).
+A=/sys/bus/i2c/devices/9-002a/backflip_is_lid
+[ -w "$A" ] || exit 0
+v=0
+for c in /sys/class/drm/card*-*; do
+	case ${c##*/} in *-DSI-*|*-eDP-*|*-Writeback-*) continue ;; esac
+	[ "$(cat "$c/status" 2>/dev/null)" = connected ] && v=1
+done
+echo $v > "$A"

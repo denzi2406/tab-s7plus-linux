@@ -1,0 +1,18 @@
+#!/bin/bash
+# Boot a kernel image once via kexec, optionally with another device tree
+# (built from /sys/firmware/fdt, so the UEFI data in /chosen stays valid).
+# The ESP stays untouched: any normal reboot returns to the installed kernel.
+set -euo pipefail
+IMG=${1:?usage: gts7-kexec <Image> [dtb]}
+DTB=${2:-}
+if [ -n "$DTB" ]; then
+	kexec -l "$IMG" --dtb="$DTB" --reuse-cmdline
+else
+	kexec -l "$IMG" --reuse-cmdline
+fi
+# The ADSP must be down so the new kernel can authenticate and boot it again.
+if [ "$(cat /sys/class/remoteproc/remoteproc0/state 2>/dev/null)" = running ]; then
+	echo stop > /sys/class/remoteproc/remoteproc0/state || true
+fi
+sync
+systemctl kexec

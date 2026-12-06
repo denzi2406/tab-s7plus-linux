@@ -1,0 +1,9 @@
+#!/bin/sh
+# Galaxy Tab S7+: arm WoWLAN (only with /etc/gts7-wowlan, see
+# gts7-wakeirqs.sh) as soon as Wi-Fi is up (again after each
+# reconnect, the MAC address may change). NetworkManager keeps a link with
+# WoWLAN through suspend instead of disconnecting it, but it decides that
+# before the system-sleep hooks run, so arming only there is too late.
+[ "$1" = wlp1s0 ] && [ "$2" = up ] || exit 0
+. /usr/local/lib/gts7-wakeirqs.sh
+wowlan_setup

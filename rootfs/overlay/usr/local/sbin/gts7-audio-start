@@ -1,0 +1,56 @@
+#!/bin/bash
+# Galaxy Tab S7+: bring up the speaker path step by step (manual, bring-up phase).
+# ADSP (Samsung firmware) -> 4x CS35L41 (Protection firmware + factory calibration)
+# -> sound card "Speakers" -> protected DSP path, low initial gain.
+set -euo pipefail
+ANALOG=${GTS7_ANALOG:-17}     # stock speaker path: 17
+DIGITAL=${GTS7_DIGITAL:-817}  # stock speaker path: 817 (0 dB)
+log() { echo "gts7-audio: $*"; }
+die() { echo "gts7-audio: FEHLER: $*" >&2; exit 1; }
+
+for f in cirrus/cs35l40-spk-dsp1-spk-prot.wmfw cirrus/cs35l40-spk-dsp1-spk-prot.bin \
+         gts7xl/cs35l41-fl.cal gts7xl/cs35l41-fr.cal gts7xl/cs35l41-rl.cal gts7xl/cs35l41-rr.cal \
+         qcom/sm8250/Samsung/gts7xlwifi/adsp.mbn; do
+	[ -r /usr/lib/firmware/$f ] || die "Firmware fehlt: $f"
+done
+
+modprobe qcom_q6v5_pas
+for i in $(seq 30); do
+	[ "$(cat /sys/class/remoteproc/remoteproc0/state 2>/dev/null)" = running ] && break; sleep 1
+done
+[ "$(cat /sys/class/remoteproc/remoteproc0/state)" = running ] || die "ADSP startet nicht"
+log "ADSP running"
+
+modprobe snd_soc_cs35l41_i2c
+modprobe r8q_cs35l41_card
+for i in $(seq 30); do grep -q "Speakers" /proc/asound/cards && break; sleep 1; done
+CARD=$(awk "/Speakers/ {print \$1; exit}" /proc/asound/cards)
+[ -n "$CARD" ] || die "Soundkarte fehlt"
+log "card $CARD"
+
+for s in FL FR RL RR; do
+	amixer -q -c $CARD cset name="$s DSP1 Firmware" Protection
+	amixer -q -c $CARD cset name="$s PCM Source" DSP
+	amixer -q -c $CARD cset name="$s DSP RX1 Source" ASPRX1
+	amixer -q -c $CARD cset name="$s DSP RX2 Source" ASPRX1
+	amixer -q -c $CARD cset name="$s Analog PCM Volume" $ANALOG
+	amixer -q -c $CARD cset name="$s Digital PCM Volume" $DIGITAL
+done
+# Preload boots HALO and applies the factory calibration under mute.
+for s in FL FR RL RR; do amixer -q -c $CARD cset name="$s DSP1 Preload Switch" on; done
+amixer -q -c $CARD cset name="PRIMARY_TDM_RX_0 Audio Mixer MultiMedia1" on
+
+# The coefficient controls only exist while the card that loaded the
+# firmware does: after the card was bound again (ADSP restart,
+# gts7-audio-rebind) the amps keep running the protection firmware with
+# their calibration, but it can't be read back.
+for s in FL FR RL RR; do
+	if ! r=$(amixer -c $CARD cget name="$s DSP1 Protection cd CAL_R" 2>/dev/null |
+		 sed -n "s/.*: values=//p") || [ -z "$r" ]; then
+		log "$s calibration not readable (firmware running since the last load)"
+		continue
+	fi
+	v=$(amixer -c $CARD cget name="$s DSP1 Protection 400a4 VIMON_CAL" | sed -n "s/.*: values=//p")
+	log "$s CAL_R=$r VIMON_CAL=$v"
+done
+log "ready (analog $ANALOG, digital $DIGITAL)"

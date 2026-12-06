@@ -1,0 +1,14 @@
+[Unit]
+Description=Tab S7+ storage-stall watchdog (dump blocked tasks to pstore, then reboot)
+Documentation=file:///usr/local/share/doc/gts7-iowatch.c
+
+[Service]
+ExecStart=/usr/local/sbin/gts7-iowatch -t 90
+Restart=always
+RestartSec=5
+# stays usable while the disk hangs: everything is mlock()ed, no disk access
+LimitMEMLOCK=infinity
+OOMScoreAdjust=-1000
+
+[Install]
+WantedBy=multi-user.target

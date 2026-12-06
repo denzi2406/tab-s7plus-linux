@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Fifth bring-up step for the Galaxy Tab S7+: stage 4 (display via simpledrm,
+ * touch, S Pen, Adreno 650, Wi-Fi) plus Bluetooth: the QCA6390 BT core on
+ * uart6 (0x998000, as in the stock DT), powered from the same PMU as Wi-Fi.
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage4.dts"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 5";
+};
+
+&uart6 {
+	status = "okay";
+};

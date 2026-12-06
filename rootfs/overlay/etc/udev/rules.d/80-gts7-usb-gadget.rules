@@ -1,0 +1,3 @@
+# Galaxy Tab S7+: (re)bind the USB network gadget whenever the device
+# controller appears - at boot and after every USB host phase.
+ACTION=="add", SUBSYSTEM=="udc", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gts7-usb-gadget.service"

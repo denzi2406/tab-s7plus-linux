@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Galaxy Tab S7+: configuration for Samsung's own battery/charger/USB-C stack
+ * (drivers/samsung, forward-ported from the 4.19 vendor kernel). The nodes are
+ * the stock ones (hwinfo/gts7xlwifi-r06-merged.dts) with mainline references:
+ * thermistors on the PM8150L ADC5, the MAX77705 interrupt on PM8150L GPIO 11
+ * (stock chg_int_default: pull-up, power-source 1). The drivers find these
+ * nodes by name ("battery", "max77705-fuelgauge", "cable-info", "/muic").
+ * sec_battery drives sec-direct-charger, which switches between the MAX77705
+ * charger and the PCA9468 direct charger (PPS, stock values below).
+ */
+#include <dt-bindings/gpio/gpio.h>
+
+#include <dt-bindings/iio/qcom,spmi-vadc.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+
+	cable-info {
+		full_check_current_2nd = <0x1f4>;
+		full_check_current_1st = <0x5c3>;
+		default_charging_current = <0x834>;
+		default_input_current = <0x708>;
+	
+		current_group_11 {
+			charging_current = <0x514>;
+			input_current = <0x4b0>;
+			cable_number = <0x21>;
+		};
+	
+		current_group_10 {
+			charging_current = <0x4e2>;
+			input_current = <0x1f4>;
+			cable_number = <0x1d>;
+		};
+	
+		current_group_9 {
+			charging_current = <0x4e2>;
+			input_current = <0x28a>;
+			cable_number = <0x0b 0x10 0x1c>;
+		};
+	
+		current_group_8 {
+			charging_current = <0x708>;
+			input_current = <0x708>;
+			cable_number = <0x1a>;
+		};
+	
+		current_group_7 {
+			charging_current = <0x1c2>;
+			input_current = <0x3e8>;
+			cable_number = <0x18>;
+		};
+	
+		current_group_6 {
+			charging_current = <0x4e2>;
+			input_current = <0x2bc>;
+			cable_number = <0x0d>;
+		};
+	
+		current_group_5 {
+			charging_current = <0x4e2>;
+			input_current = <0x384>;
+			cable_number = <0x0a 0x0c 0x0e 0x0f 0x1b>;
+		};
+	
+		current_group_4 {
+			charging_current = <0xc4e>;
+			input_current = <0x672>;
+			cable_number = <0x06 0x07 0x08 0x09 0x11 0x12>;
+		};
+	
+		current_group_3 {
+			charging_current = <0x5dc>;
+			input_current = <0x5dc>;
+			cable_number = <0x20>;
+		};
+	
+		current_group_2 {
+			charging_current = <0x3e8>;
+			input_current = <0x3e8>;
+			cable_number = <0x05 0x19 0x1f>;
+		};
+	
+		current_group_1 {
+			charging_current = <0x1db>;
+			input_current = <0x1db>;
+			cable_number = <0x01 0x02 0x04 0x13 0x15 0x16 0x17 0x1e>;
+		};
+	};
+
+	max77705-fuelgauge {
+		fuelgauge,cv_data = <0x1c21 0x2e0 0x8ac 0x1ac3 0x2eb 0x870 0x1982 0x2f7 0x834 0x1949 0x300 0x7f8 0x181c 0x30a 0x7bc 0x1737 0x314 0x780 0x16e0 0x31d 0x744 0x14e9 0x328 0x708 0x144c 0x330 0x6cc 0x137d 0x338 0x690 0x1298 0x341 0x654 0x124a 0x349 0x618 0x1138 0x351 0x5dc 0x10bc 0x359 0x5a0 0xfcd 0x361 0x564 0xf71 0x367 0x528 0xe2b 0x36e 0x4ec 0xdef 0x375 0x4b0 0xd77 0x37a 0x474 0xccb 0x382 0x438 0xbff 0x386 0x3fc 0xb37 0x38b 0x3c0 0xa68 0x390 0x384 0x9e7 0x395 0x348 0x9b7 0x399 0x30c 0x94e 0x39e 0x2d0 0x926 0x3ab 0x294 0x8f0 0x3a7 0x258 0x8d1 0x3a3 0x21c 0x882 0x3ae 0x1e0 0x7b5 0x3b1 0x1a4 0x77a 0x3b5 0x168 0x6e9 0x3ba 0x12c 0x6be 0x3bf 0xf0 0x691 0x3c8 0xb4 0x667 0x3ce 0x78 0x5f5 0x3d8 0x3c 0x4a1 0x3e8 0x00>;
+		fuelgauge,ttf_capacity = <0x1fa9>;
+		fuelgauge,lost_soc_min_vol = <0xc80>;
+		fuelgauge,lost_soc_guarantee_soc = <0x1e>;
+		fuelgauge,lost_soc_trig_scale = <0x02>;
+		fuelgauge,lost_soc_trig_d_soc = <0x14>;
+		fuelgauge,lost_soc_trig_soc = <0x3e8>;
+		fuelgauge,discharge_volt_threshold = <0x1068>;
+		fuelgauge,discharge_temp_threshold = <0x258>;
+		fuelgauge,fg_reset_wa_data = <0xeaa 0x3200 0x3aa 0x40 0x113c>;
+		fuelgauge,capacity = <0xeaa>;
+		fuelgauge,fg_resistor = <0x05>;
+		fuelgauge,sw_v_empty_recover_voltage = <0xd98>;
+		fuelgauge,sw_v_empty_voltage_cisd = <0xc1c>;
+		fuelgauge,sw_v_empty_voltage = <0xc80>;
+		fuelgauge,v_empty_origin = <0x7d54>;
+		fuelgauge,v_empty = <0xa7e2>;
+		fuelgauge,using_hw_vempty;
+		fuelgauge,low_temp_limit = <0x64>;
+		fuelgauge,using_temp_compensation;
+		fuelgauge,repeated_fuelalert;
+		fuelgauge,capacity_calculation_type = <0x5c>;
+		fuelgauge,capacity_min = <0x00>;
+		fuelgauge,capacity_max_margin = <0x12c>;
+		fuelgauge,capacity_max = <0x3e8>;
+		fuelgauge,jig_low_active;
+		fuelgauge,fuel_alert_soc = <0x01>;
+		status = "okay";
+	};
+
+	battery {
+		io-channel-names = "adc-temp", "adc-chg-temp", "adc-blkt-temp";
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>, <&pm8150l_adc ADC5_AMUX_THM3_100K_PU>, <&pm8150l_adc ADC5_GPIO4_100K_PU>;
+		battery,batt_temp_adj_gap_dec = <0x64>;
+		battery,batt_temp_adj_gap_inc = <0x64>;
+		battery,ignore_cisd_index_d = <0x00 0x78>;
+		battery,ignore_cisd_index = <0x00 0x00>;
+		battery,cisd_alg_index = <0x08>;
+		battery,cisd_max_voltage_thr = <0x1130>;
+		battery,battery_full_capacity = <0x276a>;
+		battery,recharging_expired_time = <0x1518>;
+		battery,expired_time = <0x2a30>;
+		battery,standard_curr = <0x1f40>;
+		battery,enable_sysovlo_irq;
+		battery,max_input_current = <0xbb8>;
+		battery,max_input_voltage = <0x2328>;
+		battery,snkcap_data = [04 2c 91 01 36 c8 d0 02 00 c8 90 41 8b 51 21 dc c0];
+		battery,dc_step_chg_val_iout = <0x1f40>;
+		battery,dc_step_chg_val_vfloat = <0x111c>;
+		battery,dc_step_chg_cond_soc = <0x64 0x64 0x64 0x64 0x64>;
+		battery,dc_step_chg_iin_check_cnt = <0x03>;
+		battery,dc_step_chg_cond_iin = <0x00>;
+		battery,dc_step_chg_cond_vol = <0x111c>;
+		battery,dc_step_chg_step = <0x01>;
+		battery,dc_step_chg_charge_power = <0x55f0>;
+		battery,dc_step_chg_type = <0x6b>;
+		battery,step_charging_type = <0x00>;
+		battery,health_condition = <0x384 0x4b 0x4b0 0x41 0x5dc 0x37>;
+		battery,age_data = <0x00 0x111c 0x10d6 0x10ea 0x5d 0x12c 0x1108 0x10c2 0x10d6 0x5c 0x190 0x10f4 0x10ae 0x10c2 0x5b 0x2bc 0x10e0 0x109a 0x10ae 0x5a 0x3e8 0x10ae 0x1068 0x107c 0x59>;
+		battery,max_charging_charge_power = <0xafc8>;
+		battery,max_charging_current = <0xc4e>;
+		battery,pd_charging_charge_power = <0x3a98>;
+		battery,rp_current_abnormal_rp3 = <0x708>;
+		battery,rp_current_rdu_rp3 = <0x834>;
+		battery,rp_current_rp3 = <0xbb8>;
+		battery,rp_current_rp2 = <0x578>;
+		battery,rp_current_rp1 = <0x1db>;
+		battery,ttf_dc45_charge_current = <0x1b58>;
+		battery,ttf_dc25_charge_current = <0x125c>;
+		battery,ttf_hv_charge_current = <0xa5a>;
+		battery,siop_apdo_charging_limit_current = <0xeb0>;
+		battery,siop_apdo_input_limit_current = <0x758>;
+		battery,siop_hv_charging_limit_current = <0x3e8>;
+		battery,siop_hv_input_limit_current_2nd = <0x226>;
+		battery,siop_hv_input_limit_current = <0x2bc>;
+		battery,siop_charging_limit_current = <0x708>;
+		battery,siop_input_limit_current = <0x4b0>;
+		battery,swelling_low_rechg_thr = <0x96>;
+		battery,swelling_high_rechg_voltage = <0xfa0>;
+		battery,swelling_drop_float_voltage = <0x1036>;
+		battery,swelling_high_temp_topoff = <0x1f4>;
+		battery,swelling_high_temp_current = <0xc4e>;
+		battery,swelling_low_temp_topoff = <0x1f4>;
+		battery,swelling_low_temp_current_2nd = <0x3cf>;
+		battery,swelling_low_temp_current = <0xa8c>;
+		battery,swelling_low_temp_recov_2nd = <0x46>;
+		battery,swelling_low_temp_block_2nd = <0x32>;
+		battery,swelling_low_temp_recov_1st = <0xaa>;
+		battery,swelling_low_temp_block_1st = <0x96>;
+		battery,swelling_high_temp_recov = <0x190>;
+		battery,swelling_high_temp_block = <0x1a4>;
+		battery,prepare_ta_delay = <0x00>;
+		battery,pre_wc_afc_input_current = <0x1f4>;
+		battery,pre_afc_input_current = <0x1f4>;
+		battery,pre_wc_afc_work_delay = <0xfa0>;
+		battery,pre_afc_work_delay = <0x7d0>;
+		battery,chg_ocp_dtc = <0x64>;
+		battery,chg_ocp_current = <0x1838>;
+		battery,chg_float_voltage = <0x111c>;
+		battery,charging_reset_time = <0x00>;
+		battery,recharging_total_time = <0x1518>;
+		battery,usb_charging_total_time = <0x8ca0>;
+		battery,normal_charging_total_time = <0x4650>;
+		battery,hv_charging_total_time = <0x2a30>;
+		battery,charging_total_time = <0x3840>;
+		battery,recharge_condition_vcell = <0x10d6>;
+		battery,recharge_condition_soc = <0x62>;
+		battery,recharge_condition_type = <0x04>;
+		battery,recharge_check_count = <0x01>;
+		battery,full_condition_vcell = <0x10ea>;
+		battery,full_condition_soc = <0x5d>;
+		battery,full_condition_type = <0x09>;
+		battery,mix_high_temp_recovery = <0x17c>;
+		battery,mix_high_chg_temp = <0x253>;
+		battery,mix_high_temp = <0x19a>;
+		battery,sleep_mode_limit_current = <0x1f4>;
+		battery,ta_alert_wa;
+		battery,store_mode_max_input_power = <0x2328>;
+		battery,dchg_charging_limit_current = <0x7d0>;
+		battery,dchg_input_limit_current = <0x3e8>;
+		battery,chg_charging_limit_current = <0x5dc>;
+		battery,chg_input_limit_current = <0x3e8>;
+		battery,dchg_high_batt_temp_recovery = <0x3e8 0x3e8 0x186 0x186>;
+		battery,dchg_high_batt_temp = <0x3e8 0x3e8 0x384 0x384>;
+		battery,dchg_high_temp_recovery = <0x3e8 0x3e8 0x1a4 0x1a4>;
+		battery,dchg_high_temp = <0x3e8 0x3e8 0x384 0x384>;
+		battery,chg_high_temp_recovery = <0x302>;
+		battery,chg_high_temp = <0x320>;
+		battery,chg_polarity_full_check = <0x01>;
+		battery,chg_gpio_full_check = <0x00>;
+		battery,full_check_count = <0x01>;
+		battery,full_check_type_2nd = <0x02>;
+		battery,full_check_type = <0x02>;
+		battery,temp_low_recovery_lpm = <0x14>;
+		battery,temp_low_threshold_lpm = <0x00>;
+		battery,temp_high_recovery_lpm = <0x1e0>;
+		battery,temp_high_threshold_lpm = <0x1f4>;
+		battery,temp_highlimit_recovery_lpm = <0x30c>;
+		battery,temp_highlimit_threshold_lpm = <0x320>;
+		battery,temp_low_recovery_normal = <0x14>;
+		battery,temp_low_threshold_normal = <0x00>;
+		battery,temp_high_recovery_normal = <0x1e0>;
+		battery,temp_high_threshold_normal = <0x1f4>;
+		battery,temp_highlimit_recovery_normal = <0x30c>;
+		battery,temp_highlimit_threshold_normal = <0x320>;
+		battery,temp_low_recovery_event = <0x14>;
+		battery,temp_low_threshold_event = <0x00>;
+		battery,temp_high_recovery_event = <0x1e0>;
+		battery,temp_high_threshold_event = <0x1f4>;
+		battery,temp_highlimit_recovery_event = <0x30c>;
+		battery,temp_highlimit_threshold_event = <0x320>;
+		battery,temp_check_count = <0x01>;
+		battery,ovp_uvlo_check_type = <0x03>;
+		battery,check_adc_min = <0x00>;
+		battery,check_adc_max = <0x5a0>;
+		battery,check_count = <0x00>;
+		battery,battery_check_type = <0x00>;
+		battery,monitor_initial_count = <0x00>;
+		battery,polling_type = <0x01>;
+		battery,cable_source_type = <0x01>;
+		battery,cable_check_type = <0x04>;
+		battery,adc_check_count = <0x05>;
+		battery,blkt_temp_table_data = <0x384 0x352 0x320 0x2ee 0x2bc 0x28a 0x258 0x226 0x1f4 0x1c2 0x190 0x15e 0x12c 0xfa 0xc8 0x96 0x64 0x32 0x00 0xffffffce 0xffffff9c 0xffffff6a 0xffffff38>;
+		battery,blkt_temp_table_adc = <0x14b67 0x174f7 0x1a22a 0x1d6b5 0x21011 0x2543e 0x2a236 0x2fe4b 0x36d8d 0x3ee77 0x48645 0x54066 0x5fa24 0x6b413 0x76e03 0x840b3 0x8ffd4 0x9bef6 0xa6b0b 0xb022c 0xb776e 0xbebec 0xc5369>;
+		battery,dchg_temp_table_data = <0x384 0x352 0x320 0x2ee 0x2bc 0x28a 0x258 0x226 0x1f4 0x1c2 0x190 0x15e 0x12c 0xfa 0xc8 0x96 0x64 0x32 0x00 0xffffffce 0xffffff9c 0xffffff6a 0xffffff38>;
+		battery,dchg_temp_table_adc = <0x1aeb6 0x20a5a 0x265fe 0x2dd20 0x36696 0x40b8a 0x4c2d2 0x5a7ec 0x69f5a 0x7c49a 0x90558 0xa8d1b 0xc14df 0xd9ca2 0xf2466 0x10dc46 0x126654 0x13f062 0x154c9e 0x168d5c 0x177276 0x185790 0x191802>;
+		battery,chg_temp_table_data = <0x384 0x352 0x320 0x2ee 0x2bc 0x28a 0x258 0x226 0x1f4 0x1c2 0x190 0x15e 0x12c 0xfa 0xc8 0x96 0x64 0x32 0x00 0xffffffce 0xffffff9c 0xffffff6a 0xffffff38>;
+		battery,chg_temp_table_adc = <0x1eb3c 0x24229 0x2a7f5 0x321f1 0x3ae17 0x458e8 0x51d3c 0x60194 0x70671 0x82db1 0x979dc 0xb0ac5 0xc9bae 0xe2c97 0xfbd80 0x117bb6 0x130fcf 0x14a3e9 0x160fc1 0x1740a2 0x182335 0x193276 0x19f928>;
+		battery,temp_table_data = <0x384 0x352 0x320 0x2ee 0x2bc 0x28a 0x258 0x226 0x1f4 0x1c2 0x190 0x15e 0x12c 0xfa 0xc8 0x96 0x64 0x32 0x00 0xffffffce 0xffffff9c 0xffffff6a 0xffffff38>;
+		battery,temp_table_adc = <0x1f983 0x24034 0x2a453 0x31c49 0x3a6cb 0x44e4c 0x50f24 0x5eef5 0x6ef02 0x812e1 0x95d86 0xad813 0xc6e4d 0xe08ba 0xf9756 0x114e25 0x12eed0 0x1488f6 0x15fe04 0x17483e 0x1867a2 0x1957f4 0x1a42d2>;
+		battery,polling_time = <0x0a 0x1e 0x1e 0x1e 0xe10>;
+		battery,blkt_thermal_source = <0x02>;
+		battery,dchg_thermal_source = <0x03>;
+		battery,chg_thermal_source = <0x02>;
+		battery,thermal_source = <0x02>;
+		battery,lrp_temp_check_type = <0x00>;
+		battery,blkt_temp_check_type = <0x00>;
+		battery,dchg_temp_check_type = <0x00>;
+		battery,chg_temp_check_type = <0x00>;
+		battery,temp_check_type = <0x01>;
+		battery,temp_adc_type = <0x01>;
+		battery,chip_vendor = "QCOM";
+		battery,batt_data_version = <0x02>;
+		battery,fgsrc_switch_name = "max77705-charger";
+		battery,technology = <0x02>;
+		battery,fuelgauge_name = "max77705-fuelgauge";
+		battery,charger_name = "sec-direct-charger";
+		battery,vendor = "BATTERY";
+		compatible = "samsung,sec-battery";
+		status = "okay";
+	};
+
+	sec-direct-charger {
+		compatible = "samsung,sec-direct-charger";
+		charger,battery_name = "battery";
+		charger,main_charger = "max77705-charger";
+		charger,direct_charger = "pca9468-charger";
+		charger,dchg_min_current = <2000>;
+		charger,dchg_temp_low_threshold = <150>;
+		charger,dchg_temp_high_threshold = <420>;
+		charger,ta_alert_wa;
+		status = "okay";
+	};
+
+	/*
+	 * gts7_usb_role: passes the USB-C state of the MAX77705 on to Linux:
+	 * data role (dwc3), plug orientation and USB3/DP lanes (QMP combo PHY
+	 * and PS5169 redriver), DP AUX switch and hot plug (DP controller).
+	 * Stock wiring: aux-en (gpio10, active low) and aux-sel (gpio47) from
+	 * qcom,dp_display, cc_dir (gpio65) from ssusb/ps5169.
+	 */
+	usb-notifier {
+		qcom,unsupport_host_en = <0x00>;
+		qcom,disable_control_en = <0x01>;
+		compatible = "samsung,usb-notifier";
+		usb-role-switch = <&usb_1_dwc3>;
+		samsung,redriver = <&ps5169>;
+		aux-en-gpios = <&tlmm 10 GPIO_ACTIVE_LOW>;
+		aux-sel-gpios = <&tlmm 47 GPIO_ACTIVE_HIGH>;
+		cc-dir-gpios = <&tlmm 65 GPIO_ACTIVE_HIGH>;
+		aux-pullup-supply = <&vreg_l2a_3p1>;
+		pinctrl-0 = <&gts7_usbc_default>;
+		pinctrl-names = "default";
+
+		port {
+			gts7_usbc_ss: endpoint {
+				remote-endpoint = <&usb_1_qmpphy_out>;
+			};
+		};
+	};
+
+	muic {
+		muic,qc-hv = [09];
+		muic,afcmode-tx = [46];
+		muic,support-list = "+OTG:GND", "-MHL:1K", "-VZW Accessory:28.7K", "-VZW Incompatible:34K", "+RDU TA:40.2K", "+HMT:49.9K", "-Audiodock:64.9K", "-USB LANHUB:80.07K", "-Charging Cable:102K", "+Game Pad:121K", "+Jig USB Off:255K", "+Jig USB On:301K", "+Deskdock:365K", "-TYPE2 Charger:442K", "+Jig UART Off:523K", "+Jig UART On:619K", "+TA:OPEN", "+USB:OPEN", "+CDP:OPEN", "+Undefined Charging:XXX";
+		status = "okay";
+	};
+};
+
+/*
+ * USB host and device: the role comes from the MAX77705 USB-C controller
+ * (gts7_usb_role); without one, dwc3 stays in device mode as before.
+ * USB 3 (5 Gbit/s) through the QMP combo PHY and the PS5169 redriver; the
+ * common file limits the r8q phones to USB 2.0.
+ */
+&usb_1 {
+	/delete-property/ qcom,select-utmi-as-pipe-clk;
+};
+
+&usb_1_dwc3 {
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	/*
+	 * No maximum-speed (default): "super-speed" makes dwc3 force Gen1 via
+	 * LLUCTL (0xd024), outside the 0xcd00 register window of sm8250.dtsi
+	 * -> oops in dwc3_core_init, all further probing stalls.
+	 */
+	/delete-property/ maximum-speed;
+	phys = <&usb_1_hsphy>, <&usb_1_qmpphy QMP_USB43DP_USB3_PHY>;
+	phy-names = "usb2-phy", "usb3-phy";
+};
+
+&usb_1_qmpphy {
+	vdda-phy-supply = <&vreg_l18a_0p92>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+	mode-switch;
+	status = "okay";
+};
+
+&usb_1_qmpphy_out {
+	remote-endpoint = <&gts7_usbc_ss>;
+};
+
+&usb_1_qmpphy_dp_in {
+	remote-endpoint = <&mdss_dp_out>;
+};
+
+/* DisplayPort over USB-C (alternate mode, 2 lanes with USB 3 = pin D) */
+&mdss_dp {
+	status = "okay";
+};
+
+&mdss_dp_out {
+	data-lanes = <0 1>;
+	remote-endpoint = <&usb_1_qmpphy_dp_in>;
+};
+
+/* PS5169 USB3/DP redriver with lane crossbar (stock i2c@880000, 0x28) */
+&i2c14 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	ps5169: redriver@28 {
+		compatible = "parade,ps5169";
+		reg = <0x28>;
+	};
+};
+
+&tlmm {
+	gts7_usbc_default: gts7-usbc-default-state {
+		aux-pins {
+			pins = "gpio10", "gpio47";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		cc-dir-pins {
+			pins = "gpio65";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			input-enable;
+		};
+	};
+};
+
+&pm8150l_gpios {
+	max77705_int_default: max77705-int-default-state {
+		pins = "gpio11";
+		function = "normal";
+		input-enable;
+		bias-pull-up;
+		power-source = <1>;
+	};
+};
+
+&pm8150l_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "usb_thm";
+	};
+
+	channel@4f {
+		reg = <ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "chg_thm";
+	};
+
+	channel@55 {
+		reg = <ADC5_GPIO4_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "blkt_thm";
+	};
+};
+
+&i2c0 {
+	max77705: pmic@66 {
+		interrupt-parent = <&pm8150l_gpios>;
+		interrupts = <11 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&max77705_int_default>;
+		max77705,blocking_waterevent;
+		max77705,bc1p2_retry_count = <0x02>;
+		max77705,detect-alalog-audio;
+		haptic,divisor = <0x80>;
+		haptic,mode = <0x01>;
+		muic,undefined_range;
+		muic-universal,chip_name = "maxim,max77705";
+		support_pd_role_swap;
+		max77705,wakeup;
+		reg = <0x66>;
+		compatible = "samsung,sec-max77705";
+	};
+
+	/*
+	 * Direct charger (2:1 switched capacitor). Stock values; its
+	 * interrupt (gpio134) stays unused like on stock, which masks all
+	 * sources and never enables the IRQ. DC_CPEN (gpio173) is held low.
+	 */
+	charger@57 {
+		compatible = "nxp,pca9468";
+		reg = <0x57>;
+		en-gpios = <&tlmm 173 GPIO_ACTIVE_HIGH>;
+		pca9468,input-current-limit = <2550000>;
+		pca9468,charging-current = <6000000>;
+		pca9468,ta-max-vol = <10500000>;
+		pca9468,input-itopoff = <500000>;
+		pca9468,sense-resistance = <0>;
+		pca9468,switching-frequency = <3>;
+		pca9468,ntc-threshold = <0>;
+		pca9468,ta-mode = <1>;
+		pca9468,cv-polling = <2000>;
+	};
+};

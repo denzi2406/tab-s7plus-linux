@@ -1,0 +1,20 @@
+#!/bin/sh
+# Give the QCA6390 Bluetooth controller the Samsung-assigned address from EFS.
+# EFS is only read (debugfs opens it read-only, nothing is mounted).
+set -eu
+EFS=/dev/disk/by-partlabel/efs
+addr=$(debugfs -R "cat /bluetooth/bt_addr" "$EFS" 2>/dev/null | tr -d "\000\r\n ")
+case "$addr" in
+    [0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]) ;;
+    *) echo "gts7-bt-addr: no valid address in EFS ($addr)" >&2; exit 1 ;;
+esac
+for i in $(seq 1 20); do
+    if btmgmt --index 0 config 2>/dev/null | grep -q "missing options: public-address"; then
+        btmgmt --index 0 public-addr "$addr"
+        exit 0
+    fi
+    btmgmt info 2>/dev/null | grep -q "^hci0:" && exit 0
+    sleep 1
+done
+echo "gts7-bt-addr: controller did not show up" >&2
+exit 1

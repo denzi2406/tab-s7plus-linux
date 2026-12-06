@@ -1,0 +1,6 @@
+[Unit]
+Description=Galaxy Tab S7+: measure battery drain in normal standby
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/gts7-standby-measure 60

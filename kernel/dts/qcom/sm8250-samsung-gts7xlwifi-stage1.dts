@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Minimal first-boot variant of the Galaxy Tab S7+ device tree: only the
+ * bootloader framebuffer, keys, UFS and USB (for the NCM/telnet diagnostics)
+ * stay enabled, so that a failure on the first boot can be attributed clearly.
+ */
+
+#include "sm8250-samsung-gts7xlwifi.dts"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 1";
+};
+
+&adsp {
+	status = "disabled";
+};
+
+&cdsp {
+	status = "disabled";
+};
+
+&slpi {
+	status = "disabled";
+};
+
+&gmu {
+	status = "disabled";
+};
+
+&gpu {
+	status = "disabled";
+};
+
+&pcie0 {
+	status = "disabled";
+};
+
+&pcie0_phy {
+	status = "disabled";
+};
+
+&qca6390_pmu {
+	status = "disabled";
+};
+
+&gpi_dma0 {
+	status = "disabled";
+};
+
+&gpi_dma2 {
+	status = "disabled";
+};
+
+/*
+ * QUP0 stays on for i2c0 only: MAX77705 (0x66/0x25) and PCA9468 (0x57) sit
+ * there. No client nodes, so no charger driver binds; the init only reads
+ * and sets the MAX77705 USB data route through i2c-dev. Needs
+ * i2c_qcom_geni.r8q_force_fifo=1 (GPI channels are TZ-owned).
+ */
+&i2c0 {
+	status = "okay";
+};
+
+&i2c5 {
+	status = "disabled";
+};
+
+&uart6 {
+	status = "disabled";
+};
+
+&qupv3_id_2 {
+	status = "disabled";
+};

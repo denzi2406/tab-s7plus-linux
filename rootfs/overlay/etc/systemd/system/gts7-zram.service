@@ -1,0 +1,18 @@
+[Unit]
+Description=Tab S7+ compressed RAM swap (zram, out-of-tree modules in /lib/modules/*/extra)
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/modprobe zram num_devices=1
+# lz4 (as on Android): faster swap-in than zstd, at a lower ratio, hence
+# the larger device
+ExecStart=/bin/sh -c 'echo lz4 > /sys/block/zram0/comp_algorithm && echo 4G > /sys/block/zram0/disksize'
+ExecStart=/usr/bin/mkswap -L zram0 /dev/zram0
+ExecStart=/usr/bin/swapon -p 100 /dev/zram0
+ExecStop=/usr/bin/swapoff /dev/zram0
+ExecStop=/bin/sh -c 'echo 1 > /sys/block/zram0/reset'
+
+[Install]
+WantedBy=multi-user.target

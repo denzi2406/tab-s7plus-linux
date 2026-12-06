@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: CC0-1.0
+%YAML 1.1
+---
+# Galaxy Tab S7+ s5k3m5: colour correction from the stock camx tuning
+# (vendor/lib64/camera/com.samsung.tuned.lsi_s5k3m5.bin, first trigger set,
+# extracted with tools-local/chromatix/ccm_extract.py).
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 2300   # trigger 1-2500 K, file offset 0xc04a0
+          ccm: [ 1.4796, -0.5036, 0.0240, -0.1041, 1.2302, -0.1262, 0.0279, -0.5863, 1.5584 ]
+        - ct: 2875   # trigger 2650-3100 K, file offset 0xc0380
+          ccm: [ 2.2814, -0.1952, -1.0862, -0.1125, 1.1201, -0.0076, -0.2096, -1.2013, 2.4109 ]
+        - ct: 3900   # trigger 3300-4500 K, file offset 0xc03c8
+          ccm: [ 1.3917, -0.2716, -0.1201, -0.2062, 1.2281, -0.0219, -0.0181, -0.9288, 1.9469 ]
+        - ct: 5100   # trigger 4700-5500 K, file offset 0xc0410
+          ccm: [ 2.1981, -0.7510, -0.4471, -0.1232, 1.3634, -0.2401, 0.0174, -0.9505, 1.9330 ]
+        - ct: 7700   # trigger 5900-9500 K, file offset 0xc0458
+          ccm: [ 2.2087, -1.2345, 0.0258, -0.1409, 1.5213, -0.3804, 0.0446, -0.7803, 1.7357 ]
+  - Adjust:
+  - Agc:
+...

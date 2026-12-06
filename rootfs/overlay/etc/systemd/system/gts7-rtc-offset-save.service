@@ -1,0 +1,6 @@
+[Unit]
+Description=Galaxy Tab S7+: save the RTC offset while the clock is synchronized
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gts7-rtc-offset save

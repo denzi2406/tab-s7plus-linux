@@ -1,0 +1,52 @@
+From: Galaxy Tab S7+ bring-up
+Subject: [PATCH 0018] drm/msm/dp: power the PHY down on runtime suspend for external DP too
+
+msm_dp_pm_runtime_suspend() exits the PHY only for eDP. A plugged external
+DP sink keeps the device runtime-active (msm_dp_hpd_plug_handle() holds a
+reference), but system sleep still runs the callback through
+pm_runtime_force_suspend(). If the output is connected but not enabled
+(e.g. KDE "internal only" with a docked monitor), the PHY stays marked as
+initialized while standby wipes its DP AUX setup: on the Tab S7+ after
+s2idle QSERDES_DP_PHY_PD_CTL read 0x78 (AUX powered down), AUX_CFG1/2
+0x00/0x04 instead of 0x13/0xa4 and the AUX interrupt mask 0.
+
+After resume the next detect skips msm_dp_ctrl_phy_init(), every AUX
+transfer times out (-110, about 16 s per detect), detect reports
+disconnected, drm_bridge_connector_detect() passes that to hpd_notify(),
+msm_dp_hpd_unplug_handle() clears dp->plugged, and later detects stop at
+"aux not connected": with an external HPD bridge (USB-C) the monitor stays
+"disconnected" until it is physically replugged (the replug re-runs the
+combo PHY setup through the type-C mux).
+
+Exit the PHY for DP as well; the plug, detect and enable paths already
+re-initialize it when phy_initialized is false. A DP output that was
+enabled at suspend was not affected: its disable already exits the PHY.
+
+Verified 2026-12-02 on kernel #64 + this msm.ko (HP Thunderbolt Dock G4 +
+Samsung S27D390, DP connected but disabled): s2idle 15 s, detect after
+resume = connected in ~0.1 s, AUX OK, no -110 (before: disconnected after
+16 s of AUX timeouts, every time).
+---
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -1279,10 +1279,17 @@
+ 
+ 	disable_irq(dp->irq);
+ 
+-	if (dp->msm_dp_display.is_edp) {
+-		msm_dp_display_host_phy_exit(dp);
++	/*
++	 * Power the PHY down for external DP as well. A plugged DP sink keeps
++	 * the device runtime-active, but system sleep still gets here through
++	 * pm_runtime_force_suspend(). If the PHY stayed marked as initialized,
++	 * the next detect or plug would skip msm_dp_ctrl_phy_init() after
++	 * resume and every AUX transfer would time out: the sink then looks
++	 * unplugged until the next real hot plug.
++	 */
++	msm_dp_display_host_phy_exit(dp);
++	if (dp->msm_dp_display.is_edp)
+ 		msm_dp_aux_hpd_disable(dp->aux);
+-	}
+ 	msm_dp_display_host_deinit(dp);
+ 
+ 	return 0;

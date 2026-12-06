@@ -1,0 +1,11 @@
+#!/bin/sh
+# Galaxy Tab S7+: exit 0 when the cover is closed (logind LidClosed) and an
+# external display is connected (enabled or not). Used by the polkit rule
+# 51-gts7-dock-lid.rules; runs as polkitd, so it only reads D-Bus and sysfs.
+busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+	org.freedesktop.login1.Manager LidClosed 2>/dev/null | grep -qx 'b true' || exit 1
+for c in /sys/class/drm/card*-*; do
+	case ${c##*/} in *-DSI-*|*-eDP-*|*-Writeback-*) continue ;; esac
+	[ "$(cat "$c/status" 2>/dev/null)" = connected ] && exit 0
+done
+exit 1

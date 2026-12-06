@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Seventh bring-up step for the Galaxy Tab S7+: stage 6 (display via simpledrm,
+ * touch, S Pen, GPU, Wi-Fi, Bluetooth, speakers) plus Samsung's own
+ * battery/charger/USB-C stack (drivers/samsung).
+ */
+
+#include "sm8250-samsung-gts7xlwifi-stage6.dts"
+#include "sm8250-samsung-gts7xlwifi-power.dtsi"
+
+/ {
+	model = "Samsung Galaxy Tab S7+ (Wi-Fi), stage 7";
+};

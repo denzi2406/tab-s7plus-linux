@@ -1,0 +1,19 @@
+#!/bin/sh
+# Galaxy Tab S7+: Samsung's battery driver sends uevents for "battery" only,
+# never for the cable supplies, so UPower keeps their old "online" values until
+# it restarts or the system resumes (KDE then thinks it is still on mains after
+# unplugging). udev runs this on every battery change: when a cable supply
+# changed, send its uevent so that UPower reads it again.
+P=/sys/class/power_supply
+S=/run/gts7-cable-sync
+SUPPLIES="ac usb otg ps wireless pca9468-charger"
+now=
+for s in $SUPPLIES; do
+	[ -r $P/$s/online ] && now="$now$s=$(cat $P/$s/online 2>/dev/null) "
+done
+[ "$now" = "$(cat $S 2>/dev/null)" ] && exit 0
+for s in $SUPPLIES; do
+	[ -w $P/$s/uevent ] && echo change > $P/$s/uevent
+done
+echo "$now" > $S
+logger -t gts7-cable-sync "cable supplies changed: $now"

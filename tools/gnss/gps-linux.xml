@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Galaxy Tab S7+ on Linux: Samsung's Broadcom gpsd without the Android
+     GNSS HAL. Based on the stock /vendor/etc/gnss/gps.xml; NMEA goes to a
+     FIFO that Linux gpsd reads, the chip's nStandby line is driven by
+     gts7_gps.ko, network assistance is off (no netd/dnsproxyd here). -->
+<glgps xmlns="http://www.glpals.com/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.glpals.com/ glconfig.xsd" >
+  <hal
+    PortName="/dev/ttyGPS"
+    BaudRate="921600"
+    UartRuntimePm="false"
+    GpioNStdbyPath="/sys/devices/platform/gps/nstandby"
+    GpioDelayMs="250"
+    NvStorageDir="/data/vendor/gps/"
+    LogDirectory="/data/vendor/gps/log/"
+    NmeaOutName="/run/nmea"
+    WakeLock="geo"
+    LPmode="false"
+    CpColdStart="false"
+    CpGuardTimeSec="1"
+    RILEnabled="false"
+    SuplEnable="false"
+    SuplUseApn="false"
+    HulaEnable="false"
+    LbsEnable="false"
+    HttpSyncLto="false"
+    LbsCellEnable="false"
+    LtoDir="/data/vendor/gps/"
+    LtoSyncThresholdDays="1"
+    IgnoreJniTime="true"
+    AssertEnabled="false"
+    GnssYearOfHardware="2016"
+   />
+
+  <gll
+    LogPriMask="LOG_INFO"
+    LogFacMask="LOG_GLLIO | LOG_GLLAPI | LOG_NMEA | LOG_RAWDATA"
+    FrqPlan="FRQ_PLAN_26MHZ_2PPM"
+    RfType="GL_RF_47531_BRCM_EXT_LNA"
+    WarmStandbyTimeout1Seconds="10"
+    WarmStandbyTimeout2Seconds="15"
+    RfPathLossDb_Cp="4.0"
+    RfPathLossDb_Ap="5.0"
+  >
+  </gll>
+
+  <gll_features
+    EnableLowPowerPmm="true"
+    EnableBeidou="true"
+  />
+
+  <job id="Periodic">
+    <task>
+      <req_pos period="1000" validfix="2000000000" />
+    </task>
+  </job>
+</glgps>

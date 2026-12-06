@@ -1,0 +1,60 @@
+#!/bin/sh
+# Galaxy Tab S7+: there is no Android-style dark resume, so the battery
+# driver's polling alarm (via the RTC) wakes the whole system. If no user
+# activity came with the wake - power/volume key, charger/USB event, keyboard
+# cover used or opened (gts7-wakeirqs.sh user_activity) - the screen stays
+# dark and the system goes back to sleep once the battery check is done
+# (gts7-resuspend). The keyboard cover's IRQs wake the system for more than
+# the user (keys pressed through the closed cover, MCU noise, its connect
+# line dropping) and are handled the same way.
+# A wake by the Wi-Fi chip (WoWLAN, only with /etc/gts7-wowlan) also stays
+# dark; the system serves the network for a while and then sleeps again
+# (gts7-resuspend net).
+# While a dark wake lasts, a polkit rule (50-gts7-darkwake.rules) refuses the
+# desktop's suspend requests: KDE takes the power key for "sleep", but in a
+# dark wake it is the user waking the tablet, which gts7-resuspend sees.
+. /usr/local/lib/gts7-wakeirqs.sh
+case "$1" in
+pre)
+	wowlan_setup
+	[ -e /etc/gts7-wowlan ] && wifi_ps on
+	wifi_unload
+	input_off
+	sensors_off
+	bt_off
+	panel_dark Y
+	wake_snapshot > $WAKE_STATE.pre
+	;;
+post)
+	wowlan_hide
+	wifi_ps off
+	pre=$(cat $WAKE_STATE.pre) post=$(wake_snapshot)
+	set -- $pre $post
+	# $1..$7 before, $8..$14 after: rtc pwrkey resin volup max77705 wlan kbd
+	wifi_wake=false	# only with WoWLAN armed
+	[ -e /etc/gts7-wowlan ] && [ "${13}" -gt "$6" ] && wifi_wake=true
+	cover_wake=false
+	case "$(wake_irq)" in pogo-kbd|pogo-kbd-conn) cover_wake=true ;; esac
+	if ! user_activity "$pre" "$post" &&
+	   { [ "$8" -gt "$1" ] || $wifi_wake || $cover_wake; }; then
+		panel_dark Y
+		echo "$post" > $WAKE_STATE.dark
+		if $wifi_wake; then
+			echo "$(date +%T) dark wake (Wi-Fi)" >> /run/gts7-darkwake.log
+			systemd-run --no-block --quiet \
+				--unit="gts7-resuspend-$(date +%s)" \
+				/usr/local/sbin/gts7-resuspend net
+		else
+			$cover_wake && why="keyboard cover, no user activity" || why="RTC only"
+			echo "$(date +%T) dark wake ($why)" >> /run/gts7-darkwake.log
+			systemd-run --no-block --quiet \
+				--unit="gts7-resuspend-$(date +%s)" \
+				/usr/local/sbin/gts7-resuspend
+		fi
+	else
+		wake_up
+		echo "$(date +%T) normal wake" >> /run/gts7-darkwake.log
+	fi
+	;;
+esac
+exit 0

@@ -1,0 +1,19 @@
+// Galaxy Tab S7+: closing the cover with an external display plugged in
+// should move the desktop to that display, like a docked laptop. KWin does
+// that (its lidClosed output setup), but PowerDevil only skips its lid action
+// when the external display is already ENABLED; in "internal only" mode it
+// suspends 0.2 s after the lid closes, and DP does not survive s2idle yet
+// (comes back "disconnected" -> no screen at all). Refuse the desktop's
+// suspend while the cover is closed and a display is connected. Root/systemd
+// suspends (gts7-resuspend, dark wakes) are not asked through polkit.
+polkit.addRule(function(action, subject) {
+	if (action.id.indexOf("org.freedesktop.login1.suspend") != 0)
+		return polkit.Result.NOT_HANDLED;
+	try {
+		polkit.spawn(["/usr/local/sbin/gts7-lid-docked"]);
+	} catch (e) {
+		return polkit.Result.NOT_HANDLED;
+	}
+	polkit.log("gts7: cover closed with an external display, refusing " + action.id);
+	return polkit.Result.NO;
+});

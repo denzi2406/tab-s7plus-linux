@@ -1,0 +1,14 @@
+[Unit]
+Description=Galaxy Tab S7+: login screen keyboard opens by itself only without the keyboard cover
+After=systemd-modules-load.service
+Before=display-manager.service
+
+[Service]
+ExecStartPre=-/usr/local/bin/gts7-osk-auto greeter once
+ExecStart=/usr/local/bin/gts7-osk-auto greeter
+TimeoutStartSec=15
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

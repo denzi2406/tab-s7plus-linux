@@ -1,0 +1,11 @@
+[Unit]
+Description=Galaxy Tab S7+: USB network gadget to the PC
+Documentation=file:/usr/local/sbin/gts7-usb-gadget
+After=sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gts7-usb-gadget
+
+[Install]
+WantedBy=usb-gadget.target

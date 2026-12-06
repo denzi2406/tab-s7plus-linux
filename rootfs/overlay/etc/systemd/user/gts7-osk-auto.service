@@ -1,0 +1,12 @@
+[Unit]
+Description=Galaxy Tab S7+: on-screen keyboard without the keyboard cover, or on the lock screen
+PartOf=graphical-session.target
+After=plasma-kwin_wayland.service
+
+[Service]
+ExecStart=/usr/local/bin/gts7-osk-auto
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

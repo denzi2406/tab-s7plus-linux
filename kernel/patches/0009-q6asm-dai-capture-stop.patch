@@ -1,0 +1,59 @@
+Subject: [PATCH] ASoC: qcom: q6asm-dai: really stop a capture stream on trigger stop
+
+TRIGGER_STOP sent CMD_EOS, which only ends a playback stream: a capture
+stream kept running in the DSP and every READ_DONE queued the next read,
+until the stream was closed. After an xrun with the application frozen
+(system suspend, a hung client) the ADSP kept streaming at ~100 glink
+interrupts/s. Pause the session instead and stop re-queueing reads until
+the next prepare (which closes and reopens the stream).
+
+Tested on the Galaxy Tab S7+ (SM8250): PipeWire stopped during a recording
+-> 0 instead of 101 ADSP interrupts/s, the recording goes on after SIGCONT.
+
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -71,6 +71,7 @@
+ 	uint32_t stream_id;
+ 	uint16_t session_id;
+ 	enum stream_state state;
++	bool capture_stopped;
+ 	uint32_t initial_samples_drop;
+ 	uint32_t trailing_samples_drop;
+ 	bool notify_on_drain;
+@@ -192,7 +193,8 @@
+ 		break;
+ 	case ASM_CLIENT_EVENT_DATA_READ_DONE:
+ 		snd_pcm_period_elapsed(substream);
+-		if (prtd->state == Q6ASM_STREAM_RUNNING)
++		if (prtd->state == Q6ASM_STREAM_RUNNING &&
++		    !READ_ONCE(prtd->capture_stopped))
+ 			q6asm_read(prtd->audio_client, prtd->stream_id);
+ 
+ 		break;
+@@ -290,6 +292,7 @@
+ 							   prtd->bits_per_sample);
+ 
+ 		/* Queue the buffers */
++		WRITE_ONCE(prtd->capture_stopped, false);
+ 		for (i = 0; i < runtime->periods; i++)
+ 			q6asm_read(prtd->audio_client, prtd->stream_id);
+ 
+@@ -347,6 +350,18 @@
+ 				       0, 0, 0);
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
++		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++			/*
++			 * EOS only ends a playback stream: a capture stream
++			 * kept running in the DSP, every read done queueing
++			 * the next read, until it was closed (an xrun with
++			 * the application frozen in a system suspend).
++			 */
++			WRITE_ONCE(prtd->capture_stopped, true);
++			ret = q6asm_cmd_nowait(prtd->audio_client,
++					       prtd->stream_id, CMD_PAUSE);
++			break;
++		}
+ 		ret = q6asm_cmd_nowait(prtd->audio_client, prtd->stream_id,
+ 				       CMD_EOS);
+ 		break;

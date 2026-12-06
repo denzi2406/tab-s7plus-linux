@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Galaxy Tab S7+ microphones (DMIC via LPASS VA macro) - PREPARED, UNTESTED
+ * (2026-10-24, written offline while the tablet was down).
+ *
+ * To use: #include this from sm8250-samsung-gts7xlwifi-audio.dtsi (after the
+ * &sound node) and rebuild the DTB. Needs the r8q-cs35l41-card.c change that
+ * recognises the "VA Capture" link (already in-tree, compiled).
+ *
+ * Stock wires three DMIC pairs: dmic01 (gpio6/7 -> VA DMIC0,1),
+ * dmic23 (gpio8/9 -> VA DMIC2,3), dmic45 (gpio12/13 -> VA DMIC4,5),
+ * sample rate 600 kHz (qcom,va-dmic-sample-rate = 0x927c0). All three pairs
+ * are enabled below to maximise the chance of catching the real mics; trim to
+ * the populated ones once capture is confirmed and the active mic is known.
+ *
+ * UNKNOWNS to resolve on device:
+ *  - Which VA DMIC index is the main/side mic (stock mixer_paths maps them;
+ *    not decoded here). Start by recording each and listening.
+ *  - Whether vdd-micb is vreg_s4a_1p8 (RB5 uses that; plausible here, the
+ *    DMICs are 1.8 V). Confirm against the schematic / stock regulator.
+ */
+
+&lpass_tlmm {
+	dmic23_active: dmic23-active-state {
+		clk-pins {
+			pins = "gpio8";
+			function = "dmic2_clk";
+			drive-strength = <8>;
+			output-high;
+		};
+		data-pins {
+			pins = "gpio9";
+			function = "dmic2_data";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+	};
+
+	dmic45_active: dmic45-active-state {
+		clk-pins {
+			pins = "gpio12";
+			function = "dmic3_clk";
+			drive-strength = <8>;
+			output-high;
+		};
+		data-pins {
+			pins = "gpio13";
+			function = "dmic3_data";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+	};
+};
+
+&vamacro {
+	pinctrl-names = "default";
+	pinctrl-0 = <&dmic01_active &dmic23_active &dmic45_active>;
+	vdd-micb-supply = <&vreg_s4a_1p8>;
+	qcom,dmic-sample-rate = <600000>;
+	status = "okay";
+};
+
+/* Capture frontend: MultiMedia1 is playback-only, so MultiMedia2 records. */
+&q6asmdai {
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		direction = <Q6ASM_DAI_TX>;
+	};
+};
+
+&sound {
+	/*
+	 * audio-routing replaces the base property: repeat the speaker routes
+	 * and add the DMIC bias supply (DAPM regulator widget "vdd-micb").
+	 */
+	audio-routing =
+		"Speakers", "FL SPK",
+		"Speakers", "FR SPK",
+		"Speakers", "RL SPK",
+		"Speakers", "RR SPK",
+		"VA DMIC0", "vdd-micb",
+		"VA DMIC1", "vdd-micb",
+		"VA DMIC2", "vdd-micb",
+		"VA DMIC3", "vdd-micb",
+		"VA DMIC4", "vdd-micb",
+		"VA DMIC5", "vdd-micb";
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	va-capture-dai-link {
+		link-name = "VA Capture";
+
+		cpu {
+			sound-dai = <&q6afedai VA_CODEC_DMA_TX_0>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&vamacro 0>;
+		};
+	};
+};

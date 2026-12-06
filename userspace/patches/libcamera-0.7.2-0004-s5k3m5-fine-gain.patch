@@ -1,0 +1,14 @@
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -547,9 +547,9 @@
+ public:
+ 	CameraSensorHelperS5k3m5()
+ 	{
+-		/* 64 at 10 bits; the driver control is the integer gain (code >> 5). */
++		/* 64 at 10 bits; the driver control is the gain code (1x = 32). */
+ 		blackLevel_ = 4096;
+-		gain_ = AnalogueGainLinear{ 1, 0, 0, 1 };
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
+ 	}
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("s5k3m5", CameraSensorHelperS5k3m5)

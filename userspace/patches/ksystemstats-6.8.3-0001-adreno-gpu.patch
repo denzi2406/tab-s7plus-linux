@@ -1,0 +1,251 @@
+diff -ruN ksystemstats-6.8.3.orig/plugins/gpu/CMakeLists.txt ksystemstats-6.8.3/plugins/gpu/CMakeLists.txt
+--- ksystemstats-6.8.3.orig/plugins/gpu/CMakeLists.txt	2026-11-10 08:26:09.000000000 +0100
++++ ksystemstats-6.8.3/plugins/gpu/CMakeLists.txt	2026-11-27 21:35:03.110018771 +0100
+@@ -12,7 +12,7 @@
+     include(CheckIncludeFile)
+     check_include_file("drm/xe_drm.h" HAVE_XE_DRM_H)
+ 
+-    target_sources(ksystemstats_plugin_gpu PRIVATE LinuxAmdGpu.cpp LinuxIntelGpu.cpp LinuxNvidiaGpu.cpp LinuxBackend.cpp NvidiaGpu.cpp NvidiaSmiProcess.cpp)
++    target_sources(ksystemstats_plugin_gpu PRIVATE LinuxAmdGpu.cpp LinuxIntelGpu.cpp LinuxMsmGpu.cpp LinuxNvidiaGpu.cpp LinuxBackend.cpp NvidiaGpu.cpp NvidiaSmiProcess.cpp)
+ 
+     if(HAVE_XE_DRM_H)
+         target_sources(ksystemstats_plugin_gpu PRIVATE LinuxXeGpu.cpp)
+diff -ruN ksystemstats-6.8.3.orig/plugins/gpu/LinuxBackend.cpp ksystemstats-6.8.3/plugins/gpu/LinuxBackend.cpp
+--- ksystemstats-6.8.3.orig/plugins/gpu/LinuxBackend.cpp	2026-11-10 08:26:09.000000000 +0100
++++ ksystemstats-6.8.3/plugins/gpu/LinuxBackend.cpp	2026-11-27 21:35:03.109919892 +0100
+@@ -8,12 +8,16 @@
+ 
+ #include <KLocalizedString>
+ 
++#include <QDir>
++#include <QFile>
++
+ #include <libudev.h>
+ 
+ #include <processcore/gpu_utils.h>
+ 
+ #include "LinuxAmdGpu.h"
+ #include "LinuxIntelGpu.h"
++#include "LinuxMsmGpu.h"
+ #include "LinuxNvidiaGpu.h"
+ #ifdef HAVE_XE_DRM_H
+ #include "LinuxXeGpu.h"
+@@ -97,6 +101,31 @@
+     }
+ 
+     udev_enumerate_unref(enumerate);
++
++    // Qualcomm Adreno (msm), a platform device
++    const QDir adreno(QStringLiteral("/sys/bus/platform/drivers/adreno"));
++    const auto entries = adreno.entryList(QDir::Dirs | QDir::System | QDir::NoDotAndDotDot);
++    for (const auto &entry : entries) {
++        const QString path = adreno.filePath(entry);
++        if (!QFile::exists(path + QStringLiteral("/of_node"))) {
++            continue;
++        }
++        // "qcom,adreno-650.2" -> "Adreno 650"
++        QFile compatible(path + QStringLiteral("/of_node/compatible"));
++        QString gpuName = i18nc("@title %1 is GPU number", "GPU %1", gpuNumber + 1);
++        if (compatible.open(QIODevice::ReadOnly)) {
++            const QByteArray model = compatible.readAll().split('\0').first();
++            const int dash = model.indexOf("adreno-");
++            if (dash >= 0) {
++                gpuName = QStringLiteral("Adreno ") + QString::fromLatin1(model.mid(dash + 7).split('.').first());
++            }
++        }
++        auto gpu = new LinuxMsmGpu{QStringLiteral("gpu%1").arg(gpuNumber), gpuName, path};
++        gpu->initialize();
++        m_devices.append(gpu);
++        Q_EMIT deviceAdded(gpu);
++        gpuNumber++;
++    }
+ }
+ 
+ void LinuxBackend::stop()
+diff -ruN ksystemstats-6.8.3.orig/plugins/gpu/LinuxMsmGpu.cpp ksystemstats-6.8.3/plugins/gpu/LinuxMsmGpu.cpp
+--- ksystemstats-6.8.3.orig/plugins/gpu/LinuxMsmGpu.cpp	1970-01-01 01:00:00.000000000 +0100
++++ ksystemstats-6.8.3/plugins/gpu/LinuxMsmGpu.cpp	2026-11-27 21:36:12.834430795 +0100
+@@ -0,0 +1,146 @@
++/*
++ * SPDX-FileCopyrightText: 2026 denzi2406 <120408846+denzi2406@users.noreply.github.com>
++ *
++ * SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
++ */
++
++#include "LinuxMsmGpu.h"
++
++#include <QDir>
++#include <QElapsedTimer>
++#include <QFile>
++
++#include <dirent.h>
++#include <fcntl.h>
++#include <unistd.h>
++
++static QByteArray readFile(const QString &path)
++{
++    QFile file(path);
++    if (!file.open(QIODevice::ReadOnly)) {
++        return {};
++    }
++    return file.readAll().trimmed();
++}
++
++LinuxMsmGpu::LinuxMsmGpu(const QString &id, const QString &name, const QString &sysfsPath)
++    : GpuDevice(id, name)
++{
++    const QDir devfreq(sysfsPath + QStringLiteral("/devfreq"));
++    const auto entries = devfreq.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
++    if (!entries.isEmpty()) {
++        m_devfreqPath = devfreq.filePath(entries.first());
++    }
++
++    const QDir thermal(QStringLiteral("/sys/class/thermal"));
++    const auto zones = thermal.entryList({QStringLiteral("thermal_zone*")}, QDir::Dirs | QDir::System);
++    for (const auto &zone : zones) {
++        if (readFile(thermal.filePath(zone + QStringLiteral("/type"))).startsWith("gpu")) {
++            m_thermalZones.append(thermal.filePath(zone + QStringLiteral("/temp")));
++        }
++    }
++}
++
++void LinuxMsmGpu::initialize()
++{
++    GpuDevice::initialize();
++
++    if (!m_devfreqPath.isEmpty()) {
++        m_coreFrequencyProperty->setMax(readFile(m_devfreqPath + QStringLiteral("/max_freq")).toULongLong() / 1000000);
++    }
++}
++
++void LinuxMsmGpu::update()
++{
++    if (m_coreFrequencyProperty->isSubscribed() && !m_devfreqPath.isEmpty()) {
++        m_coreFrequencyProperty->setValue(readFile(m_devfreqPath + QStringLiteral("/cur_freq")).toULongLong() / 1000000);
++    }
++
++    if (m_temperatureProperty->isSubscribed() && !m_thermalZones.isEmpty()) {
++        qint64 max = 0;
++        for (const auto &zone : std::as_const(m_thermalZones)) {
++            max = std::max(max, readFile(zone).toLongLong());
++        }
++        m_temperatureProperty->setValue(max / 1000.0);
++    }
++
++    if (m_usageProperty->isSubscribed()) {
++        updateUsage();
++    }
++}
++
++void LinuxMsmGpu::updateUsage()
++{
++    QHash<QByteArray, quint64> busy;
++    char path[300], target[32];
++
++    DIR *proc = opendir("/proc");
++    if (!proc) {
++        return;
++    }
++    while (auto *pid = readdir(proc)) {
++        if (pid->d_name[0] < '0' || pid->d_name[0] > '9') {
++            continue;
++        }
++        snprintf(path, sizeof(path), "/proc/%s/fd", pid->d_name);
++        DIR *fds = opendir(path);
++        if (!fds) {
++            continue; // not ours
++        }
++        while (auto *fd = readdir(fds)) {
++            if (fd->d_name[0] == '.') {
++                continue;
++            }
++            snprintf(path, sizeof(path), "/proc/%s/fd/%s", pid->d_name, fd->d_name);
++            ssize_t len = readlink(path, target, sizeof(target) - 1);
++            if (len < 9 || strncmp(target, "/dev/dri/", 9) != 0) {
++                continue;
++            }
++            snprintf(path, sizeof(path), "/proc/%s/fdinfo/%s", pid->d_name, fd->d_name);
++            QFile info(QString::fromLatin1(path));
++            if (!info.open(QIODevice::ReadOnly)) {
++                continue;
++            }
++            QByteArray client;
++            quint64 ns = 0;
++            bool msm = false;
++            for (const auto &line : info.readAll().split('\n')) {
++                if (line.startsWith("drm-driver:")) {
++                    msm = line.mid(11).trimmed() == "msm";
++                } else if (line.startsWith("drm-client-id:")) {
++                    client = line.mid(14).trimmed();
++                } else if (line.startsWith("drm-engine-gpu:")) {
++                    ns = line.mid(15).trimmed().split(' ').first().toULongLong();
++                }
++            }
++            // a client shows up once per fd that refers to it
++            if (msm && !client.isEmpty()) {
++                busy[client] = ns;
++            }
++        }
++        closedir(fds);
++    }
++    closedir(proc);
++
++    static QElapsedTimer clock;
++    if (!clock.isValid()) {
++        clock.start();
++    }
++    const qint64 now = clock.nsecsElapsed();
++    if (m_lastTime) {
++        quint64 delta = 0;
++        for (auto it = busy.cbegin(); it != busy.cend(); ++it) {
++            // clients that appeared since the last sample count in full
++            const quint64 last = m_lastBusy.value(it.key(), 0);
++            if (it.value() > last) {
++                delta += it.value() - last;
++            }
++        }
++        const double usage = delta * 100.0 / (now - m_lastTime);
++        m_usageProperty->setValue(std::min(usage, 100.0));
++    }
++    m_lastBusy = busy;
++    m_lastTime = now;
++}
++
++#include "moc_LinuxMsmGpu.cpp"
+diff -ruN ksystemstats-6.8.3.orig/plugins/gpu/LinuxMsmGpu.h ksystemstats-6.8.3/plugins/gpu/LinuxMsmGpu.h
+--- ksystemstats-6.8.3.orig/plugins/gpu/LinuxMsmGpu.h	1970-01-01 01:00:00.000000000 +0100
++++ ksystemstats-6.8.3/plugins/gpu/LinuxMsmGpu.h	2026-11-27 21:35:03.084388254 +0100
+@@ -0,0 +1,33 @@
++/*
++ * SPDX-FileCopyrightText: 2026 denzi2406 <120408846+denzi2406@users.noreply.github.com>
++ *
++ * SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
++ */
++
++#pragma once
++
++#include "GpuDevice.h"
++
++#include <QHash>
++
++// Qualcomm Adreno GPU driven by msm (a platform device, not PCI). There is no
++// global busy counter in sysfs: usage is the sum of the per-client busy time
++// ("drm-engine-gpu" in the DRM fdinfo) over all processes we may inspect.
++class LinuxMsmGpu : public GpuDevice
++{
++    Q_OBJECT
++
++public:
++    LinuxMsmGpu(const QString &id, const QString &name, const QString &sysfsPath);
++
++    void initialize() override;
++    void update() override;
++
++private:
++    void updateUsage();
++
++    QString m_devfreqPath;
++    QStringList m_thermalZones;
++    QHash<QByteArray, quint64> m_lastBusy; // drm-client-id -> drm-engine-gpu ns
++    qint64 m_lastTime = 0;
++};

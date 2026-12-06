@@ -1,0 +1,155 @@
+Subject: [PATCH] media: iris: decode order output for gen1 decoders
+
+VPU2/HFI gen1 firmware returns pictures in display order unless the session
+asks for decode order (HFI_PROPERTY_PARAM_VDEC_OUTPUT_ORDER). Venus maps
+that onto V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY_ENABLE with
+V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY 0; do the same in iris for the gen1
+decoder. Clients that rebuild a stateless API on top of the stateful decoder
+(a VA-API backend) need every picture right after its input: in display
+order the picture of a decoded frame can wait for input the client only
+sends once it has got that picture.
+
+Nothing is sent with the defaults, so the output order stays as it was.
+
+Tested on the Galaxy Tab S7+ (SM8250): H.264 streams with B-frames (720p
+x264 -bf 3, 1080p camera clip): with the control the CAPTURE timestamps come
+back in decode order, without it in display order as before, and every
+input gives the same picture in both modes. H.264/HEVC/VP9 v4l2m2m decode
+still bit-exact with software.
+
+--- a/drivers/media/platform/qcom/iris/iris_platform_common.h
++++ b/drivers/media/platform/qcom/iris/iris_platform_common.h
+@@ -186,6 +186,8 @@
+ 	LAYER5_BITRATE_HEVC,
+ 	REQUEST_SYNC_FRAME,
+ 	TIME_DELTA_BASED_RC,
++	DISPLAY_DELAY_ENABLE,
++	DISPLAY_DELAY,
+ 	INST_FW_CAP_MAX,
+ };
+ 
+--- a/drivers/media/platform/qcom/iris/iris_ctrls.c
++++ b/drivers/media/platform/qcom/iris/iris_ctrls.c
+@@ -156,6 +156,10 @@
+ 		return LAYER5_BITRATE_HEVC;
+ 	case V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME:
+ 		return REQUEST_SYNC_FRAME;
++	case V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY_ENABLE:
++		return DISPLAY_DELAY_ENABLE;
++	case V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY:
++		return DISPLAY_DELAY;
+ 	default:
+ 		return INST_FW_CAP_MAX;
+ 	}
+@@ -301,6 +305,10 @@
+ 		return V4L2_CID_MPEG_VIDEO_HEVC_HIER_CODING_L5_BR;
+ 	case REQUEST_SYNC_FRAME:
+ 		return V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME;
++	case DISPLAY_DELAY_ENABLE:
++		return V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY_ENABLE;
++	case DISPLAY_DELAY:
++		return V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY;
+ 	default:
+ 		return 0;
+ 	}
+@@ -1499,6 +1507,28 @@
+ 					     &hfi_val, sizeof(u32));
+ }
+ 
++int iris_set_display_delay_gen1(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id)
++{
++	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
++	u32 hfi_id = inst->fw_caps[cap_id].hfi_id;
++	u32 order = HFI_OUTPUT_ORDER_DECODE;
++
++	/*
++	 * As venus: no display delay means decode order (every picture right
++	 * after it is decoded), anything else keeps the firmware's display
++	 * order.
++	 */
++	if (!inst->fw_caps[DISPLAY_DELAY_ENABLE].value ||
++	    inst->fw_caps[DISPLAY_DELAY].value)
++		return 0;
++
++	return hfi_ops->session_set_property(inst, hfi_id,
++					     HFI_HOST_FLAGS_NONE,
++					     iris_get_port_info(inst, cap_id),
++					     HFI_PAYLOAD_U32_ENUM,
++					     &order, sizeof(u32));
++}
++
+ int iris_set_time_delta_based_rc(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id)
+ {
+ 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+--- a/drivers/media/platform/qcom/iris/iris_ctrls.h
++++ b/drivers/media/platform/qcom/iris/iris_ctrls.h
+@@ -49,6 +49,7 @@
+ int iris_set_layer_bitrate(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id);
+ int iris_set_req_sync_frame(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id);
+ int iris_set_time_delta_based_rc(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id);
++int iris_set_display_delay_gen1(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id);
+ int iris_set_properties(struct iris_inst *inst, u32 plane);
+ 
+ #endif
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_defines.h
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_defines.h
+@@ -68,9 +68,13 @@
+ 
+ #define HFI_PROPERTY_CONFIG_BUFFER_REQUIREMENTS		0x202001
+ 
++#define HFI_PROPERTY_PARAM_VDEC_OUTPUT_ORDER		0x1203005
+ #define HFI_PROPERTY_PARAM_VDEC_DPB_COUNTS		0x120300e
+ #define HFI_PROPERTY_CONFIG_VDEC_ENTROPY		0x1204004
+ 
++#define HFI_OUTPUT_ORDER_DISPLAY			0x1000001
++#define HFI_OUTPUT_ORDER_DECODE				0x1000002
++
+ #define HFI_BUFFER_INPUT				0x1
+ #define HFI_BUFFER_OUTPUT				0x2
+ #define HFI_BUFFER_OUTPUT2				0x3
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -579,6 +579,16 @@
+ 		packet->shdr.hdr.size += sizeof(*wm);
+ 		break;
+ 	}
++	case HFI_PROPERTY_PARAM_VDEC_OUTPUT_ORDER: {
++		u32 *in = pdata;
++
++		if (*in != HFI_OUTPUT_ORDER_DECODE && *in != HFI_OUTPUT_ORDER_DISPLAY)
++			return -EINVAL;
++
++		packet->data[1] = *in;
++		packet->shdr.hdr.size += sizeof(u32);
++		break;
++	}
+ 	case HFI_PROPERTY_PARAM_PROFILE_LEVEL_CURRENT: {
+ 		struct hfi_profile_level *in = pdata, *pl = prop_data;
+ 
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1.c
+@@ -30,6 +30,24 @@
+ 		.hfi_id = HFI_PROPERTY_PARAM_WORK_MODE,
+ 		.set = iris_set_stage,
+ 	},
++	{
++		.cap_id = DISPLAY_DELAY_ENABLE,
++		.min = 0,
++		.max = 1,
++		.step_or_mask = 1,
++		.value = 0,
++		.hfi_id = HFI_PROPERTY_PARAM_VDEC_OUTPUT_ORDER,
++		.flags = CAP_FLAG_INPUT_PORT,
++		.set = iris_set_display_delay_gen1,
++	},
++	{
++		.cap_id = DISPLAY_DELAY,
++		.min = 0,
++		.max = 16383,
++		.step_or_mask = 1,
++		.value = 0,
++		.flags = CAP_FLAG_INPUT_PORT,
++	},
+ };
+ 
+ static const struct platform_inst_fw_cap inst_fw_cap_sm8250_enc[] = {

@@ -1,0 +1,12 @@
+[Unit]
+Description=Galaxy Tab S7+: keep CPUs out of idle during heavy work (lost-core workaround)
+Documentation=file:/usr/local/sbin/gts7-noidle
+
+# Not enabled at boot (power and heat). Use around heavy work:
+#   sudo systemctl start gts7-noidle; makepkg -si; sudo systemctl stop gts7-noidle
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/gts7-noidle
+KillMode=control-group
+Restart=no
