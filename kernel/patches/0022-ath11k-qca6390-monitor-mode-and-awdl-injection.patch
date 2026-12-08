@@ -1,0 +1,449 @@
+From: Galaxy Tab S7+ bring-up
+Subject: [PATCH 0022] wifi: ath11k: QCA6390 monitor mode and AWDL frame injection (AirDrop with Owly)
+
+Makes the Tab S7+'s QCA6390 usable for AirDrop through Owly (AWDL on
+Linux). Everything is behind module parameters; with the defaults the
+driver behaves as before. The Tab S7+ loads it with
+"options ath11k qca6390_monitor=1 exp_montx=4".
+
+1) qca6390_monitor=1: allow monitor interfaces on QCA6390 hw2.0. Monitor
+   mode was turned off in 2020 because the firmware of that time lacked
+   it; the non-rxdma1 monitor path (monitor status ring + RXDMA error ring
+   as destination, reap timer) is still in the driver and works with
+   WLAN.HST.1.0.1-05266 (2021-11).
+2) Fix: without rxdma1 the RXDMA error ring is both the monitor
+   destination (reaped by the monitor timer) and serviced by NAPI
+   (ath11k_dp_process_rxdma_err). The monitor pop unmaps a buffer and
+   defers the entry to its next pass; NAPI then reaped it and unmapped it
+   a second time (iommu_dma_unmap_phys WARN, later a firmware crash and an
+   oops in the recovery path, 2026-12-08 20:40). NAPI now leaves that ring
+   to the monitor path while monitor runs, and the error handler does not
+   unmap an already unmapped buffer.
+3) Fix: in monitor mode the RXDMA_BUF rings were configured with a
+   1024-byte buffer size although they hold DP_RX_BUFFER_SIZE buffers;
+   the hardware cut every MPDU after 1024 - sizeof(hal_rx_desc) = 640
+   bytes (zeros after that, TCP checksum errors).
+4) Monitor frames came with their FCS (plus 4 more bytes) still attached
+   and unflagged; it is trimmed where a CRC32 proves it.
+5) exp_montx=4: the firmware drops injected data frames with a foreign
+   BSSID (AWDL) on the data path (native wifi and raw encap both end in
+   MEC_NOTIFY, nothing on air), but sends any frame given to the WMI
+   management-TX command as built. Injected data frames go that way.
+   (1-3 are the other values tried: reroute to another vdev, native wifi,
+   raw - kept for experiments.)
+6) Leaving monitor mode on a chip without rxdma1 left the monitor filter
+   on the RX buffer rings; a normal-reception filter is put back. The
+   station associates again but encrypted data still needs a driver
+   reload (open).
+Debug aids: exp_txlog=1 logs raw firmware management/data TX status,
+exp_norecover=1 skips firmware crash recovery.
+
+Verified 2026-12-08 on kernel #64 with Owly in exclusive mode (hidden AP,
+channel 44): iPhone 11 Pro -> tablet 1.4 MB JPEG and tablet -> iPhone
+620 KB PNG delivered; second-radio capture (Intel 8260 on channel 44)
+showed 99.75 % of the AWDL action frames and all data frames on air with
+the header as built; 0 kernel warnings.
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -38,6 +38,37 @@
+ module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
+ MODULE_PARM_DESC(ftm_mode, "Boots up in factory test mode");
+ 
++/* DO NOT MERGE: experiment (gts7, 2026-12-07). QCA6390 monitor mode was turned
++ * off in 2020 because the firmware of that time lacked it; the non-rxdma1
++ * monitor path (mon status ring + rxdma2sw destination ring, reap timer)
++ * is still in the driver. 1 = allow monitor interfaces on QCA6390 hw2.0.
++ * Read at probe, so reload ath11k_pci to change it.
++ */
++unsigned int ath11k_qca6390_monitor;
++EXPORT_SYMBOL(ath11k_qca6390_monitor);
++module_param_named(qca6390_monitor, ath11k_qca6390_monitor, uint, 0444);
++MODULE_PARM_DESC(qca6390_monitor,
++		 "EXPERIMENT: 1 = enable monitor mode on QCA6390 (default 0)");
++
++/* DO NOT MERGE: experiment. Log the firmware's raw mgmt TX completion status. */
++unsigned int ath11k_exp_txlog;
++EXPORT_SYMBOL(ath11k_exp_txlog);
++module_param_named(exp_txlog, ath11k_exp_txlog, uint, 0644);
++MODULE_PARM_DESC(exp_txlog, "EXPERIMENT: 1 = log raw firmware mgmt tx completion status");
++
++/* DO NOT MERGE: experiment. On a firmware crash, skip the in-driver recovery
++ * (it can oops on this port) and leave the device dead until the module is
++ * reloaded.
++ */
++unsigned int ath11k_exp_montx;
++EXPORT_SYMBOL(ath11k_exp_montx);
++module_param_named(exp_montx, ath11k_exp_montx, uint, 0644);
++MODULE_PARM_DESC(exp_montx, "EXPERIMENT: send frames injected on a monitor interface through another started vdev (AP first): 0 off, 1 mgmt, 2 mgmt+data native wifi, 3 mgmt+data raw, 4 injected data via WMI mgmt tx");
++
++static unsigned int ath11k_exp_norecover;
++module_param_named(exp_norecover, ath11k_exp_norecover, uint, 0644);
++MODULE_PARM_DESC(exp_norecover, "EXPERIMENT: 1 = do not run firmware crash recovery");
++
+ static const struct ath11k_hw_params ath11k_hw_params[] = {
+ 	{
+ 		.hw_rev = ATH11K_HW_IPQ8074,
+@@ -2541,6 +2572,12 @@
+ 		return;
+ 	}
+ 
++	if (ath11k_exp_norecover) {
++		set_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);
++		ath11k_warn(ab, "EXP: firmware crashed, recovery skipped (exp_norecover); reload the module\n");
++		return;
++	}
++
+ 	/* Sometimes the recovery will fail and then the next all recovery fail,
+ 	 * this is to avoid infinite recovery since it can not recovery success.
+ 	 */
+@@ -2623,6 +2660,12 @@
+ 
+ 	ab->hw_params = *hw_params;
+ 
++	if (ath11k_qca6390_monitor && ab->hw_rev == ATH11K_HW_QCA6390_HW20) {
++		ab->hw_params.supports_monitor = true;
++		ath11k_info(ab, "monitor mode enabled (qca6390_monitor=%u)\n",
++			    ath11k_qca6390_monitor);
++	}
++
+ 	ath11k_info(ab, "%s\n", ab->hw_params.name);
+ 
+ 	return 0;
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -59,6 +59,9 @@
+ #define ATH11K_SMBIOS_BDF_EXT_MAGIC "BDF_"
+ 
+ extern unsigned int ath11k_frame_mode;
++extern unsigned int ath11k_qca6390_monitor;
++extern unsigned int ath11k_exp_txlog;
++extern unsigned int ath11k_exp_montx;
+ extern bool ath11k_ftm_mode;
+ 
+ #define ATH11K_SCAN_TIMEOUT_HZ (20 * HZ)
+@@ -113,6 +116,7 @@
+ enum ath11k_skb_flags {
+ 	ATH11K_SKB_HW_80211_ENCAP = BIT(0),
+ 	ATH11K_SKB_CIPHER_SET = BIT(1),
++	ATH11K_SKB_EXP_RAW = BIT(2),	/* EXPERIMENT: raw TX of a rerouted monitor frame */
+ };
+ 
+ struct ath11k_skb_cb {
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -842,7 +842,14 @@
+ 		for (j = 0; j < ab->hw_params.num_rxdma_per_pdev; j++) {
+ 			int id = i * ab->hw_params.num_rxdma_per_pdev + j;
+ 
+-			if (ab->hw_params.ring_mask->rxdma2host[grp_id] & BIT(id)) {
++			if ((ab->hw_params.ring_mask->rxdma2host[grp_id] & BIT(id)) &&
++			    /* EXPERIMENT fix: without rxdma1, monitor mode reads its
++			     * frames from this ring (reap timer); a second consumer
++			     * here double-unmaps buffers the monitor path deferred.
++			     */
++			    !(!ab->hw_params.rxdma1_enable &&
++			      test_bit(ATH11K_FLAG_MONITOR_STARTED,
++				       &ath11k_ab_to_ar(ab, id)->monitor_flags))) {
+ 				work_done = ath11k_dp_process_rxdma_err(ab, id, budget);
+ 				budget -= work_done;
+ 				tot_work_done += work_done;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/fips.h>
++#include <linux/crc32.h>
+ #include <linux/ieee80211.h>
+ #include <linux/kernel.h>
+ #include <linux/skbuff.h>
+@@ -4313,9 +4314,14 @@
+ 			spin_unlock_bh(&rx_ring->idr_lock);
+ 
+ 			rxcb = ATH11K_SKB_RXCB(skb);
+-			dma_unmap_single(ab->dev, rxcb->paddr,
+-					 skb->len + skb_tailroom(skb),
+-					 DMA_FROM_DEVICE);
++			/* EXPERIMENT fix: on chips without rxdma1 this ring is shared
++			 * with the monitor reaper, which may already have unmapped the
++			 * buffer and deferred the entry to its next pass.
++			 */
++			if (!rxcb->unmapped)
++				dma_unmap_single(ab->dev, rxcb->paddr,
++						 skb->len + skb_tailroom(skb),
++						 DMA_FROM_DEVICE);
+ 			dev_kfree_skb_any(skb);
+ 
+ 			num_buf_freed++;
+@@ -5077,6 +5083,27 @@
+ 	rxs->mactime = ppduinfo->tsft;
+ }
+ 
++/* EXPERIMENT (qca6390_monitor): on QCA6390 the non-rxdma1 monitor path hands
++ * over MPDUs with their FCS plus 4 more bytes (or the FCS alone) still at the
++ * end, without flagging the FCS. Trim the tail only where a CRC proves it.
++ */
++static void ath11k_dp_rx_mon_exp_trim_fcs(struct sk_buff *skb)
++{
++	u32 crc;
++
++	if (!ath11k_qca6390_monitor || skb_has_frag_list(skb) || skb->len < 32)
++		return;
++
++	crc = ~crc32_le(~0, skb->data, skb->len - 8);
++	if (get_unaligned_le32(skb->data + skb->len - 8) == crc) {
++		skb_trim(skb, skb->len - 8);
++		return;
++	}
++	crc = ~crc32_le(~0, skb->data, skb->len - 4);
++	if (get_unaligned_le32(skb->data + skb->len - 4) == crc)
++		skb_trim(skb, skb->len - 4);
++}
++
+ static int ath11k_dp_rx_mon_deliver(struct ath11k *ar, u32 mac_id,
+ 				    struct sk_buff *head_msdu,
+ 				    struct hal_rx_mon_ppdu_info *ppduinfo,
+@@ -5115,6 +5142,7 @@
+ 			rxs->flag |= RX_FLAG_ALLOW_SAME_PN;
+ 		}
+ 		rxs->flag |= RX_FLAG_ONLY_MONITOR;
++		ath11k_dp_rx_mon_exp_trim_fcs(mon_skb);
+ 		ath11k_update_radiotap(ar, ppduinfo, mon_skb, rxs);
+ 
+ 		ath11k_dp_rx_deliver_msdu(ar, napi, mon_skb, rxs);
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -141,6 +141,8 @@
+ 		     FIELD_PREP(DP_TX_DESC_ID_MSDU_ID, ret) |
+ 		     FIELD_PREP(DP_TX_DESC_ID_POOL_ID, pool_id);
+ 	ti.encap_type = ath11k_dp_tx_get_encap_type(arvif, skb);
++	if (skb_cb->flags & ATH11K_SKB_EXP_RAW)
++		ti.encap_type = HAL_TCL_ENCAP_TYPE_RAW;
+ 
+ 	if (ieee80211_has_a4(hdr->frame_control) &&
+ 	    is_multicast_ether_addr(hdr->addr3) && arsta &&
+@@ -193,7 +195,8 @@
+ 		ath11k_dp_tx_encap_nwifi(skb);
+ 		break;
+ 	case HAL_TCL_ENCAP_TYPE_RAW:
+-		if (!test_bit(ATH11K_FLAG_RAW_MODE, &ab->dev_flags)) {
++		if (!test_bit(ATH11K_FLAG_RAW_MODE, &ab->dev_flags) &&
++		    !(skb_cb->flags & ATH11K_SKB_EXP_RAW)) {
+ 			ret = -EINVAL;
+ 			goto fail_remove_idr;
+ 		}
+@@ -399,6 +402,13 @@
+ 
+ 	wbm_status = FIELD_GET(HTT_TX_WBM_COMP_INFO0_STATUS,
+ 			       status_desc->info0);
++	if (ath11k_exp_txlog) {	/* EXPERIMENT: firmware-released data frames */
++		static atomic_t exp_fw_logged = ATOMIC_INIT(0);
++
++		if (atomic_inc_return(&exp_fw_logged) <= 16)
++			ath11k_info(ab, "EXP dp tx comp FW: wbm_status %u msdu %u\n",
++				    wbm_status, msdu_id);
++	}
+ 	switch (wbm_status) {
+ 	case HAL_WBM_REL_HTT_TX_COMP_STATUS_OK:
+ 	case HAL_WBM_REL_HTT_TX_COMP_STATUS_DROP:
+@@ -568,6 +578,14 @@
+ 
+ 	skb_cb = ATH11K_SKB_CB(msdu);
+ 
++	if (skb_cb->flags & ATH11K_SKB_EXP_RAW) {	/* EXPERIMENT: TQM-released raw data */
++		static atomic_t exp_tqm_logged = ATOMIC_INIT(0);
++
++		if (atomic_inc_return(&exp_tqm_logged) <= 16)
++			ath11k_info(ab, "EXP dp tx comp TQM: reason %u try_cnt %u flags 0x%x len %u\n",
++				    ts->status, ts->try_cnt, ts->flags, msdu->len);
++	}
++
+ 	dma_unmap_single(ab->dev, skb_cb->paddr, msdu->len, DMA_TO_DEVICE);
+ 
+ 	if (unlikely(!rcu_access_pointer(ab->pdevs_active[ar->pdev_idx]))) {
+@@ -1229,12 +1247,45 @@
+ 		/* set in monitor mode only */
+ 		for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+ 			ring_id = dp->rx_mac_buf_ring[i].ring_id;
++			/* EXPERIMENT fix: these rings hold DP_RX_BUFFER_SIZE
++			 * buffers; telling the hardware 1024 makes it cut every
++			 * MPDU after 1024 - sizeof(hal_rx_desc) = 640 bytes and
++			 * the monitor path never joins the rest.
++			 */
+ 			ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id,
+ 							       dp->mac_id + i,
+ 							       HAL_RXDMA_BUF,
+-							       1024,
++							       ath11k_qca6390_monitor ?
++							       DP_RX_BUFFER_SIZE : 1024,
+ 							       &tlv_filter);
+ 		}
++	} else if (ath11k_qca6390_monitor) {
++		/* Leaving monitor mode on a chip without rxdma1: the monitor
++		 * filter set above stays on the RX buffer rings and the station
++		 * stops receiving until the driver reloads. Put back a filter
++		 * for normal reception: frames for us (FP), the usual TLVs.
++		 */
++		struct htt_rx_ring_tlv_filter fp = {};
++
++		fp.rx_filter = HTT_RX_FILTER_TLV_FLAGS_MPDU_START |
++			       HTT_RX_FILTER_TLV_FLAGS_MSDU_START |
++			       HTT_RX_FILTER_TLV_FLAGS_RX_PACKET |
++			       HTT_RX_FILTER_TLV_FLAGS_MSDU_END |
++			       HTT_RX_FILTER_TLV_FLAGS_MPDU_END |
++			       HTT_RX_FILTER_TLV_FLAGS_ATTENTION;
++		fp.pkt_filter_flags0 = HTT_RX_FP_MGMT_FILTER_FLAGS0;
++		fp.pkt_filter_flags1 = HTT_RX_FP_MGMT_FILTER_FLAGS1;
++		fp.pkt_filter_flags2 = HTT_RX_FP_CTRL_FILTER_FLASG2;
++		fp.pkt_filter_flags3 = HTT_RX_FP_CTRL_FILTER_FLASG3 |
++				       HTT_RX_FP_DATA_FILTER_FLASG3;
++		for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
++			ring_id = dp->rx_mac_buf_ring[i].ring_id;
++			ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id,
++							       dp->mac_id + i,
++							       HAL_RXDMA_BUF,
++							       DP_RX_BUFFER_SIZE,
++							       &fp);
++		}
+ 	}
+ 
+ 	if (ret)
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6516,6 +6516,35 @@
+ 	return 0;
+ }
+ 
++/* EXPERIMENT (exp_montx): QCA6390 firmware does not transmit frames sent on a
++ * monitor vdev. Pick another vdev on the same radio to carry injected frames:
++ * an AP that is up first (Owly's hidden AP on the station MAC), else any
++ * started non-monitor vdev.
++ */
++static struct ath11k_vif *ath11k_mac_exp_montx_vif(struct ath11k *ar)
++{
++	struct ath11k_vif *arvif, *found = NULL;
++
++	spin_lock_bh(&ar->data_lock);
++	list_for_each_entry(arvif, &ar->arvifs, list) {
++		if (arvif->vdev_type == WMI_VDEV_TYPE_AP && arvif->is_up) {
++			found = arvif;
++			break;
++		}
++	}
++	if (!found) {
++		list_for_each_entry(arvif, &ar->arvifs, list) {
++			if (arvif->vdev_type != WMI_VDEV_TYPE_MONITOR &&
++			    arvif->is_started) {
++				found = arvif;
++				break;
++			}
++		}
++	}
++	spin_unlock_bh(&ar->data_lock);
++	return found;
++}
++
+ static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
+ 			     struct ieee80211_tx_control *control,
+ 			     struct sk_buff *skb)
+@@ -6535,11 +6564,68 @@
+ 	memset(skb_cb, 0, sizeof(*skb_cb));
+ 	skb_cb->vif = vif;
+ 
++	/* EXPERIMENT (exp_montx=3): mac80211 hands frames injected on a monitor
++	 * interface to the vif whose address matches their A2 (Owly's hidden
++	 * AP). Through that AP vdev the firmware drops native-wifi data with a
++	 * foreign BSSID (AWDL), so send injected data raw, header as built.
++	 */
++	if (ath11k_exp_montx == 3 && (info_flags & IEEE80211_TX_CTL_INJECTED) &&
++	    !(info_flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
++	    ieee80211_is_data(hdr->frame_control) && vif &&
++	    arvif->vdev_type != WMI_VDEV_TYPE_MONITOR) {
++		static atomic_t exp_raw_logged = ATOMIC_INIT(0);
++
++		skb_cb->flags |= ATH11K_SKB_EXP_RAW;
++		if (atomic_inc_return(&exp_raw_logged) <= 4)
++			ath11k_info(ar->ab, "EXP montx: injected data fc 0x%04x sent raw on vdev %d (type %d)\n",
++				    le16_to_cpu(hdr->frame_control), arvif->vdev_id,
++				    arvif->vdev_type);
++	}
++
++	if (ath11k_exp_montx && vif && arvif->vdev_type == WMI_VDEV_TYPE_MONITOR &&
++	    !(info_flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
++	    (ieee80211_is_mgmt(hdr->frame_control) ||
++	     (ath11k_exp_montx >= 2 && ieee80211_is_data(hdr->frame_control)))) {
++		static atomic_t exp_montx_logged = ATOMIC_INIT(0);
++		struct ath11k_vif *alt = ath11k_mac_exp_montx_vif(ar);
++
++		if (alt) {
++			arvif = alt;
++			skb_cb->vif = alt->vif;
++			if (ath11k_exp_montx == 3 && ieee80211_is_data(hdr->frame_control))
++				skb_cb->flags |= ATH11K_SKB_EXP_RAW;
++		}
++		if (atomic_inc_return(&exp_montx_logged) <= 4)
++			ath11k_info(ar->ab, "EXP montx: fc 0x%04x %s vdev %d (type %d)\n",
++				    le16_to_cpu(hdr->frame_control),
++				    alt ? "rerouted to" : "no vdev to reroute to, kept on",
++				    arvif->vdev_id, arvif->vdev_type);
++	}
++
+ 	if (key) {
+ 		skb_cb->cipher = key->cipher;
+ 		skb_cb->flags |= ATH11K_SKB_CIPHER_SET;
+ 	}
+ 
++	/* EXPERIMENT (exp_montx=4): the firmware's data path drops injected
++	 * data with a foreign BSSID (AWDL) but its WMI management-TX command
++	 * sends any frame as built, so hand injected data frames to it.
++	 */
++	if (ath11k_exp_montx == 4 && (info_flags & IEEE80211_TX_CTL_INJECTED) &&
++	    !(info_flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
++	    ieee80211_is_data(hdr->frame_control)) {
++		static atomic_t exp_wmi_logged = ATOMIC_INIT(0);
++
++		if (atomic_inc_return(&exp_wmi_logged) <= 4)
++			ath11k_info(ar->ab, "EXP montx: injected data fc 0x%04x len %u via WMI mgmt tx on vdev %d\n",
++				    le16_to_cpu(hdr->frame_control), skb->len,
++				    arvif->vdev_id);
++		ret = ath11k_mac_mgmt_tx(ar, skb, false);
++		if (ret)
++			ieee80211_free_txskb(ar->hw, skb);
++		return;
++	}
++
+ 	if (info_flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
+ 		skb_cb->flags |= ATH11K_SKB_HW_80211_ENCAP;
+ 	} else if (ieee80211_is_mgmt(hdr->frame_control)) {
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -688,6 +688,10 @@
+ 	cmd->vdev_id = vdev_id;
+ 	cmd->desc_id = buf_id;
+ 	cmd->chanfreq = ath11k_wmi_mgmt_get_freq(ar, info);
++	if (ath11k_exp_txlog)
++		ath11k_info(ar->ab, "EXP mgmt tx send: vdev %u chanfreq %u offchan %d is_roc %d roc_freq %u\n",
++			    vdev_id, cmd->chanfreq, !!(info->flags & IEEE80211_TX_CTL_TX_OFFCHAN),
++			    ar->scan.is_roc, ar->scan.roc_freq);
+ 	cmd->paddr_lo = lower_32_bits(ATH11K_SKB_CB(frame)->paddr);
+ 	cmd->paddr_hi = upper_32_bits(ATH11K_SKB_CB(frame)->paddr);
+ 	cmd->frame_len = frame->len;
+@@ -6036,6 +6040,17 @@
+ 	dma_unmap_single(ar->ab->dev, skb_cb->paddr, msdu->len, DMA_TO_DEVICE);
+ 
+ 	info = IEEE80211_SKB_CB(msdu);
++
++	/* EXPERIMENT (qca6390_monitor): log the firmware's raw mgmt tx status */
++	if (ath11k_exp_txlog && msdu->len >= 24)
++		ath11k_info(ar->ab, "EXP mgmt tx comp: fc 0x%04x a1 %pM a3 %pM status %u ack_rssi %d noack %d offchan %d\n",
++			    le16_to_cpu(((struct ieee80211_hdr *)msdu->data)->frame_control),
++			    ((struct ieee80211_hdr *)msdu->data)->addr1,
++			    ((struct ieee80211_hdr *)msdu->data)->addr3,
++			    tx_compl_param->status, tx_compl_param->ack_rssi,
++			    !!(info->flags & IEEE80211_TX_CTL_NO_ACK),
++			    !!(info->flags & IEEE80211_TX_CTL_TX_OFFCHAN));
++
+ 	memset(&info->status, 0, sizeof(info->status));
+ 	info->status.rates[0].idx = -1;
+ 
