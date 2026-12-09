@@ -189,6 +189,9 @@ WantedBy=multi-user.target
 UNIT
 mkdir -p "$ROOT/etc/systemd/system/multi-user.target.wants"
 ln -sf ../gts7-locale-gen.service "$ROOT/etc/systemd/system/multi-user.target.wants/"
+# weekly TRIM for the UFS (the root file system has no "discard" option)
+mkdir -p "$ROOT/etc/systemd/system/timers.target.wants"
+ln -sf /usr/lib/systemd/system/fstrim.timer "$ROOT/etc/systemd/system/timers.target.wants/"
 
 # x-systemd.growfs: the image is smaller than userdata (128/256/512 GB models)
 echo "PARTLABEL=userdata  /  ext4  rw,noatime,x-systemd.growfs  0 1" >> "$ROOT/etc/fstab"
