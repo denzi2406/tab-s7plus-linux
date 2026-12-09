@@ -15,8 +15,12 @@ All of it is off unless the `ath11k` module parameters below are set:
 - `exp_montx=4` sends injected data frames through the firmware's
   management-TX command. The firmware's data path drops AWDL data frames
   (foreign BSSID) without sending them.
+- `exp_mon_flush=1 exp_mon_interval_ms=4 exp_mon_budget=1024` deliver
+  received frames within milliseconds. Without them a frame waits for the
+  next one on the channel (up to a second), Owly's AWDL clock falls behind
+  and sending gets ten times slower.
 
-The rootfs overlay sets both in `/etc/modprobe.d/ath11k-gts7-airdrop.conf`.
+The rootfs overlay sets all of them in `/etc/modprobe.d/ath11k-gts7-airdrop.conf`.
 Normal Wi-Fi is not affected while no monitor interface runs.
 
 ## Setting up Owly
@@ -78,7 +82,7 @@ do that without a password.
 - **After an Owly session the Wi-Fi connection does not come back by itself**:
   the station associates but gets no data until the driver reloads. The
   desktop front end does that; by hand: `sudo gts7-wifi-restore`.
-- **Sending is slow** (tens of KB/s): data frames go through the firmware's
-  management command, which delays them by a few milliseconds each, so many
-  miss the iPhone's AWDL windows (about a fifth are retransmitted). Receiving
+- **Sending is slower than receiving** (about 20 KB/s; 1.4 MB in 78 s):
+  an iPhone that is connected to a 5 GHz network visits the AWDL channel
+  only briefly, and frames that miss its windows are sent again. Receiving
   runs at normal speed. Send photos, not videos, for now.

@@ -4,7 +4,8 @@ Subject: [PATCH 0022] wifi: ath11k: QCA6390 monitor mode and AWDL frame injectio
 Makes the Tab S7+'s QCA6390 usable for AirDrop through Owly (AWDL on
 Linux). Everything is behind module parameters; with the defaults the
 driver behaves as before. The Tab S7+ loads it with
-"options ath11k qca6390_monitor=1 exp_montx=4".
+"options ath11k qca6390_monitor=1 exp_montx=4 exp_mon_interval_ms=4
+exp_mon_budget=1024 exp_mon_flush=1".
 
 1) qca6390_monitor=1: allow monitor interfaces on QCA6390 hw2.0. Monitor
    mode was turned off in 2020 because the firmware of that time lacked
@@ -38,6 +39,16 @@ driver behaves as before. The Tab S7+ loads it with
 7) exp_dtx_preamble/_mcs/_nss/_retry/_bw (runtime, 0644): WMI tx_send_params
    for the injected data frames of 5). Default off (firmware management
    rate); HT rates did not reduce the loss seen when sending (open).
+8) Fix for sending: the monitor path delivered an MPDU only after the
+   status of its PPDU was parsed, and the hardware posts that status only
+   when the next PPDU arrives. On a quiet AWDL channel (an idle iPhone
+   visits it about once a second) frames reached Owly up to a second late,
+   Owly's AWDL clock lagged by a slot, and half of the data sent was
+   retransmitted. exp_mon_flush=1 lets the reap timer deliver waiting
+   MPDUs at once (without timestamp and signal, which belong to the
+   status); exp_mon_interval_ms / exp_mon_budget tune the reap timer.
+   With 4 / 1024 / 1: 1.4 MB to an iPhone in 78 s (before: 139 KB, then
+   timeout), 17 % retransmitted instead of about 50 %.
 Debug aids: exp_txlog=1 logs raw firmware management/data TX status
 (including the first data completions), exp_norecover=1 skips firmware
 crash recovery.
@@ -50,7 +61,7 @@ the header as built; 0 kernel warnings.
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -38,6 +38,63 @@
+@@ -38,6 +38,78 @@
  module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
  MODULE_PARM_DESC(ftm_mode, "Boots up in factory test mode");
  
@@ -107,6 +118,21 @@ the header as built; 0 kernel warnings.
 +MODULE_PARM_DESC(exp_dtx_retry, "EXPERIMENT: retry limit for injected data via WMI");
 +MODULE_PARM_DESC(exp_dtx_bw, "EXPERIMENT: bandwidth mask for injected data via WMI (0 = default)");
 +
++/* Monitor reap timer (chips without rxdma1): interval and budget per pass. */
++unsigned int ath11k_exp_mon_interval_ms = ATH11K_MON_TIMER_INTERVAL;
++unsigned int ath11k_exp_mon_budget = DP_MON_SERVICE_BUDGET;
++EXPORT_SYMBOL(ath11k_exp_mon_interval_ms);
++EXPORT_SYMBOL(ath11k_exp_mon_budget);
++module_param_named(exp_mon_interval_ms, ath11k_exp_mon_interval_ms, uint, 0644);
++module_param_named(exp_mon_budget, ath11k_exp_mon_budget, uint, 0644);
++MODULE_PARM_DESC(exp_mon_interval_ms, "EXPERIMENT: monitor reap timer interval in ms (default 10)");
++MODULE_PARM_DESC(exp_mon_budget, "EXPERIMENT: monitor ring entries reaped per pass (default 128)");
++
++unsigned int ath11k_exp_mon_flush;
++EXPORT_SYMBOL(ath11k_exp_mon_flush);
++module_param_named(exp_mon_flush, ath11k_exp_mon_flush, uint, 0644);
++MODULE_PARM_DESC(exp_mon_flush, "EXPERIMENT: reap timer delivers monitor MPDUs without waiting for their PPDU status (default 0)");
++
 +static unsigned int ath11k_exp_norecover;
 +module_param_named(exp_norecover, ath11k_exp_norecover, uint, 0644);
 +MODULE_PARM_DESC(exp_norecover, "EXPERIMENT: 1 = do not run firmware crash recovery");
@@ -114,7 +140,7 @@ the header as built; 0 kernel warnings.
  static const struct ath11k_hw_params ath11k_hw_params[] = {
  	{
  		.hw_rev = ATH11K_HW_IPQ8074,
-@@ -2541,6 +2598,12 @@
+@@ -2541,6 +2613,12 @@
  		return;
  	}
  
@@ -127,7 +153,7 @@ the header as built; 0 kernel warnings.
  	/* Sometimes the recovery will fail and then the next all recovery fail,
  	 * this is to avoid infinite recovery since it can not recovery success.
  	 */
-@@ -2623,6 +2686,12 @@
+@@ -2623,6 +2701,12 @@
  
  	ab->hw_params = *hw_params;
  
@@ -142,19 +168,20 @@ the header as built; 0 kernel warnings.
  	return 0;
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -59,6 +59,11 @@
+@@ -59,6 +59,12 @@
  #define ATH11K_SMBIOS_BDF_EXT_MAGIC "BDF_"
  
  extern unsigned int ath11k_frame_mode;
 +extern unsigned int ath11k_qca6390_monitor;
 +extern unsigned int ath11k_exp_txlog;
 +extern unsigned int ath11k_exp_montx;
++extern unsigned int ath11k_exp_mon_interval_ms, ath11k_exp_mon_budget, ath11k_exp_mon_flush;
 +extern unsigned int ath11k_exp_dtx_preamble, ath11k_exp_dtx_mcs, ath11k_exp_dtx_nss,
 +		    ath11k_exp_dtx_retry, ath11k_exp_dtx_bw;
  extern bool ath11k_ftm_mode;
  
  #define ATH11K_SCAN_TIMEOUT_HZ (20 * HZ)
-@@ -113,6 +118,8 @@
+@@ -113,6 +119,8 @@
  enum ath11k_skb_flags {
  	ATH11K_SKB_HW_80211_ENCAP = BIT(0),
  	ATH11K_SKB_CIPHER_SET = BIT(1),
@@ -191,7 +218,43 @@ the header as built; 0 kernel warnings.
  #include <linux/ieee80211.h>
  #include <linux/kernel.h>
  #include <linux/skbuff.h>
-@@ -4313,9 +4314,14 @@
+@@ -306,16 +307,33 @@
+ 	return ab->hw_params.hw_ops->rx_desc_mpdu_start_addr2(desc);
+ }
+ 
++static void ath11k_dp_rx_mon_dest_process(struct ath11k *ar, int mac_id,
++					  u32 quota, struct napi_struct *napi,
++					  bool flush);
++
+ static void ath11k_dp_service_mon_ring(struct timer_list *t)
+ {
+ 	struct ath11k_base *ab = timer_container_of(ab, t, mon_reap_timer);
+ 	int i;
+ 
+ 	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++)
+-		ath11k_dp_rx_process_mon_rings(ab, i, NULL, DP_MON_SERVICE_BUDGET);
++		ath11k_dp_rx_process_mon_rings(ab, i, NULL,
++					       ath11k_exp_mon_budget ?: DP_MON_SERVICE_BUDGET);
++
++	/* EXPERIMENT: deliver monitor MPDUs still waiting for their PPDU status */
++	if (ath11k_exp_mon_flush) {
++		for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
++			struct ath11k *ar = ath11k_ab_to_ar(ab, i);
++
++			if (ar && test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags))
++				ath11k_dp_rx_mon_dest_process(ar, i,
++					ath11k_exp_mon_budget ?: DP_MON_SERVICE_BUDGET,
++					NULL, true);
++		}
++	}
+ 
+ 	mod_timer(&ab->mon_reap_timer, jiffies +
+-		  msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
++		  max_t(unsigned long, 1, msecs_to_jiffies(ath11k_exp_mon_interval_ms)));
+ }
+ 
+ static int ath11k_dp_purge_mon_ring(struct ath11k_base *ab)
+@@ -4313,9 +4331,14 @@
  			spin_unlock_bh(&rx_ring->idr_lock);
  
  			rxcb = ATH11K_SKB_RXCB(skb);
@@ -209,7 +272,23 @@ the header as built; 0 kernel warnings.
  			dev_kfree_skb_any(skb);
  
  			num_buf_freed++;
-@@ -5077,6 +5083,27 @@
+@@ -5044,8 +5067,13 @@
+ 	struct ieee80211_supported_band *sband;
+ 	u8 *ptr = NULL;
+ 
+-	rxs->flag |= RX_FLAG_MACTIME_START;
+-	rxs->signal = ppduinfo->rssi_comb + ATH11K_DEFAULT_NOISE_FLOOR;
++	if (ath11k_exp_mon_flush && !ppduinfo->tsft) {
++		/* EXPERIMENT: flushed before its PPDU status: no timestamp, no signal */
++		rxs->flag |= RX_FLAG_NO_SIGNAL_VAL;
++	} else {
++		rxs->flag |= RX_FLAG_MACTIME_START;
++		rxs->signal = ppduinfo->rssi_comb + ATH11K_DEFAULT_NOISE_FLOOR;
++	}
+ 
+ 	if (ppduinfo->nss)
+ 		rxs->nss = ppduinfo->nss;
+@@ -5077,6 +5105,27 @@
  	rxs->mactime = ppduinfo->tsft;
  }
  
@@ -237,7 +316,7 @@ the header as built; 0 kernel warnings.
  static int ath11k_dp_rx_mon_deliver(struct ath11k *ar, u32 mac_id,
  				    struct sk_buff *head_msdu,
  				    struct hal_rx_mon_ppdu_info *ppduinfo,
-@@ -5115,6 +5142,7 @@
+@@ -5115,6 +5164,7 @@
  			rxs->flag |= RX_FLAG_ALLOW_SAME_PN;
  		}
  		rxs->flag |= RX_FLAG_ONLY_MONITOR;
@@ -245,6 +324,45 @@ the header as built; 0 kernel warnings.
  		ath11k_update_radiotap(ar, ppduinfo, mon_skb, rxs);
  
  		ath11k_dp_rx_deliver_msdu(ar, napi, mon_skb, rxs);
+@@ -5141,7 +5191,8 @@
+ #define MON_DEST_RING_STUCK_MAX_CNT 16
+ 
+ static void ath11k_dp_rx_mon_dest_process(struct ath11k *ar, int mac_id,
+-					  u32 quota, struct napi_struct *napi)
++					  u32 quota, struct napi_struct *napi,
++					  bool flush)
+ {
+ 	struct ath11k_pdev_dp *dp = &ar->dp;
+ 	struct ath11k_mon_data *pmon = (struct ath11k_mon_data *)&dp->mon_data;
+@@ -5203,6 +5254,19 @@
+ 			continue;
+ 		}
+ 
++		if (ppdu_id != pmon->mon_ppdu_info.ppdu_id && flush) {
++			/* EXPERIMENT (exp_mon_flush): the status of this PPDU
++			 * arrives only with the next PPDU; on a quiet channel that
++			 * is up to a second. Deliver the MPDU now, with the
++			 * previous PPDU's radiotap details.
++			 */
++			pmon->mon_ppdu_info.ppdu_id = ppdu_id;
++			/* its own status is not parsed yet: no timestamp, no signal */
++			pmon->mon_ppdu_info.tsft = 0;
++			pmon->mon_ppdu_info.rssi_comb = 0;
++			rx_mon_stats->dest_mpdu_drop++;	/* reused as "flushed" count */
++			continue;
++		}
+ 		if (ppdu_id != pmon->mon_ppdu_info.ppdu_id) {
+ 			pmon->mon_ppdu_status = DP_PPDU_STATUS_START;
+ 			ath11k_dbg(ar->ab, ATH11K_DBG_DATA,
+@@ -5296,7 +5360,7 @@
+ 			pmon->mon_ppdu_status = DP_PPDU_STATUS_DONE;
+ 			if (!ab->hw_params.full_monitor_mode) {
+ 				ath11k_dp_rx_mon_dest_process(ar, mac_id,
+-							      budget, napi);
++							      budget, napi, false);
+ 				pmon->mon_ppdu_status = DP_PPDU_STATUS_START;
+ 			}
+ 		}
 --- a/drivers/net/wireless/ath/ath11k/dp_tx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
 @@ -141,6 +141,8 @@
