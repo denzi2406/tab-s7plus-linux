@@ -49,6 +49,13 @@ exp_mon_budget=1024 exp_mon_flush=1".
    status); exp_mon_interval_ms / exp_mon_budget tune the reap timer.
    With 4 / 1024 / 1: 1.4 MB to an iPhone in 78 s (before: 139 KB, then
    timeout), 17 % retransmitted instead of about 50 %.
+9) Fix: ath11k_mac_op_remove_interface left the vif's frames in
+   wmi_mgmt_tx_queue; the worker then handled them after mac80211 had
+   freed the vif (NULL dereference in ath11k_mgmt_over_wmi_tx_work,
+   2026-12-08 21:41, when the firmware stopped answering WMI while Owly
+   shut down its interfaces). The vif's queued frames are now dropped and
+   the worker is flushed before the vdev is deleted. This one is not
+   AWDL-specific; Owly just makes it likely (bursts of action frames).
 Debug aids: exp_txlog=1 logs raw firmware management/data TX status
 (including the first data completions), exp_norecover=1 skips firmware
 crash recovery.
@@ -473,7 +480,47 @@ the header as built; 0 kernel warnings.
  	ret = ath11k_wmi_mgmt_send(ar, arvif->vdev_id, buf_id, skb,
  				   tx_params_valid);
  	if (ret) {
-@@ -6516,6 +6520,35 @@
+@@ -6278,6 +6282,39 @@
+ 		ath11k_mgmt_over_wmi_tx_drop(ar, skb);
+ }
+ 
++/* Drop the mgmt frames still queued for @vif and wait until the worker is
++ * done with any frame it already dequeued. Without this, frames queued for a
++ * vif that is being removed (Owly's AWDL interface sends bursts of action
++ * frames) are handled by ath11k_mgmt_over_wmi_tx_work after mac80211 freed
++ * the vif: use-after-free / NULL deref seen 2026-12-08 when the firmware
++ * stopped answering WMI during an Owly stop.
++ * Must be called without conf_mutex (the worker takes it).
++ */
++static void ath11k_mac_vif_mgmt_tx_purge(struct ath11k *ar,
++					 struct ieee80211_vif *vif)
++{
++	struct sk_buff_head *q = &ar->wmi_mgmt_tx_queue;
++	struct sk_buff_head drop;
++	struct sk_buff *skb, *tmp;
++	unsigned long flags;
++
++	__skb_queue_head_init(&drop);
++
++	spin_lock_irqsave(&q->lock, flags);
++	skb_queue_walk_safe(q, skb, tmp) {
++		if (ATH11K_SKB_CB(skb)->vif == vif) {
++			__skb_unlink(skb, q);
++			__skb_queue_tail(&drop, skb);
++		}
++	}
++	spin_unlock_irqrestore(&q->lock, flags);
++
++	while ((skb = __skb_dequeue(&drop)) != NULL)
++		ath11k_mgmt_over_wmi_tx_drop(ar, skb);
++
++	flush_work(&ar->wmi_mgmt_tx_work);
++}
++
+ static int ath11k_mac_mgmt_action_frame_fill_elem_data(struct ath11k_vif *arvif,
+ 						       struct sk_buff *skb)
+ {
+@@ -6516,6 +6553,35 @@
  	return 0;
  }
  
@@ -509,7 +556,7 @@ the header as built; 0 kernel warnings.
  static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
  			     struct ieee80211_tx_control *control,
  			     struct sk_buff *skb)
-@@ -6535,11 +6568,69 @@
+@@ -6535,11 +6601,69 @@
  	memset(skb_cb, 0, sizeof(*skb_cb));
  	skb_cb->vif = vif;
  
@@ -579,6 +626,14 @@ the header as built; 0 kernel warnings.
  	if (info_flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
  		skb_cb->flags |= ATH11K_SKB_HW_80211_ENCAP;
  	} else if (ieee80211_is_mgmt(hdr->frame_control)) {
+@@ -7370,6 +7494,7 @@
+ 
+ 	cancel_delayed_work_sync(&arvif->connection_loss_work);
+ 	cancel_work_sync(&arvif->bcn_tx_work);
++	ath11k_mac_vif_mgmt_tx_purge(ar, vif);
+ 
+ 	mutex_lock(&ar->conf_mutex);
+ 
 --- a/drivers/net/wireless/ath/ath11k/wmi.c
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c
 @@ -688,6 +688,10 @@
