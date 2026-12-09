@@ -23,9 +23,27 @@ All of it is off unless the `ath11k` module parameters below are set:
 The rootfs overlay sets all of them in `/etc/modprobe.d/ath11k-gts7-airdrop.conf`.
 Normal Wi-Fi is not affected while no monitor interface runs.
 
+## Tuning that sending needs
+
+- Driver options (overlay `/etc/modprobe.d/ath11k-gts7-airdrop.conf`):
+  `exp_mon_flush=1 exp_mon_interval_ms=4 exp_mon_budget=1024` (received
+  frames reach Owly within milliseconds) and `exp_dtx_preamble=4
+  exp_dtx_mcs=128 exp_dtx_nss=1 exp_dtx_retry=2 exp_dtx_bw=1` (data frames
+  at HT MCS 7 instead of the 6 Mbit/s management rate).
+- Owly patch `userspace/patches/owly-0.5.0-0001-fixed-radio-end-guard.patch`:
+  stop unicast 14 TU before a slot ends (frames later than that miss the
+  iPhone).
+- `tx_noack = false` in Owly's entry for the card (below).
+- Overlay udev rule `90-gts7-awdl.rules`: `rto_min 800ms` on awdl0's route,
+  so TCP does not time out while the iPhone is on another channel.
+
+Measured, 1.4 MB to an iPhone: 15.6 s (iPhone 11 Pro) and 19.9 s; without
+the tuning it timed out after 139 KB.
+
 ## Setting up Owly
 
-1. Build and install Owly as its README describes (`owlyd` and `owly`).
+1. Build and install Owly as its README describes (`owlyd` and `owly`),
+   with the end-guard patch from `userspace/patches` applied.
 2. Install `hostapd`: the QCA6390 has no ad-hoc mode, so Owly's exclusive mode
    runs a hidden AP.
 3. Tell Owly about the card in `/etc/owly/drivers.toml`:
@@ -47,6 +65,7 @@ Normal Wi-Fi is not affected while no monitor interface runs.
 
    ```toml
    channels = [149, 44, 6]
+   tx_noack = false
    ```
 
 4. `owly doctor` should end with `ready`. Then, from a terminal on the tablet
@@ -82,7 +101,7 @@ do that without a password.
 - **After an Owly session the Wi-Fi connection does not come back by itself**:
   the station associates but gets no data until the driver reloads. The
   desktop front end does that; by hand: `sudo gts7-wifi-restore`.
-- **Sending is slower than receiving** (about 20 KB/s; 1.4 MB in 78 s):
-  an iPhone that is connected to a 5 GHz network visits the AWDL channel
-  only briefly, and frames that miss its windows are sent again. Receiving
-  runs at normal speed. Send photos, not videos, for now.
+- **Sending is slower than receiving**: about 180 KB/s (1.4 MB in 16-20 s
+  including the confirmation on the iPhone). An iPhone connected to a 5 GHz
+  network gives the AWDL channel only 1-3 of its 16 slots per second; the
+  tablet can send only then.

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Galaxy Tab S7+: AirDrop (Owly) TCP over awdl0. An iPhone visits the AWDL
+# channel only a few slots per second, so ACKs can take 300-400 ms; with the
+# default 200 ms minimum RTO TCP times out and halves its window although
+# nothing was lost. Raise rto_min on awdl0's link-local route only.
+# Started by 90-gts7-awdl.rules when awdl0 appears.
+for i in $(seq 50); do
+	ip -6 route show dev awdl0 2>/dev/null | grep -q "^fe80::/64" && break
+	[ -e /sys/class/net/awdl0 ] || exit 0
+	sleep 0.2
+done
+ip -6 route change fe80::/64 dev awdl0 proto kernel metric 256 rto_min 800ms 2>/dev/null ||
+	ip -6 route replace fe80::/64 dev awdl0 metric 256 rto_min 800ms

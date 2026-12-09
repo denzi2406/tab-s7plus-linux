@@ -1,0 +1,53 @@
+From: Galaxy Tab S7+ bring-up
+Subject: [PATCH] owly-awdl: a larger end-of-slot unicast guard for fixed radios
+
+Base: owly v0.5.0 (git 9d4b0fe).
+
+In exclusive mode a fixed radio sends unicast until 3 TU before the end of
+a slot it shares with the peer. On a Galaxy Tab S7+ (QCA6390, injected
+frames go through the firmware's management queue) with iPhones on channel
+149, frames handed over in the last ~14 TU of a slot were lost (43-100 %),
+earlier ones 1-8 %; the losses kept TCP's window at 2-5 segments. A 14 TU
+end guard for fixed radios (the start guard stays 3 TU) made sending
+1.4 MB to an iPhone 11 Pro take 15.6 s instead of 20.6 s (retransmitted
+segments 4 % instead of 12-18 %).
+
+diff --git a/crates/owly-awdl/src/node.rs b/crates/owly-awdl/src/node.rs
+index 48050e2..04ddcbd 100644
+--- a/crates/owly-awdl/src/node.rs
++++ b/crates/owly-awdl/src/node.rs
+@@ -18,7 +18,7 @@ use crate::frame::{self, Frame, Received};
+ use crate::ip::Ipv6Packet;
+ use crate::peer::{Peer, PeerInfo};
+ use crate::rate::TxRate;
+-use crate::sync::{Clock, MULTICAST_GUARD_US, SLOT_US, UNICAST_GUARD_US};
++use crate::sync::{Clock, MULTICAST_GUARD_US, SLOT_US, UNICAST_END_GUARD_FIXED_US, UNICAST_GUARD_US};
+ use crate::tlv::{self, Advert, HtCapabilities, Own};
+ use crate::{MacAddr, TU, Time};
+ 
+@@ -738,7 +738,8 @@ impl Node {
+             return next;
+         }
+         let g = UNICAST_GUARD_US;
+-        if next < g {
++        let end = if self.fixed() { UNICAST_END_GUARD_FIXED_US } else { g };
++        if next < end {
+             if self.same_channel(peer, now.plus(SLOT_US)) {
+                 0
+             } else {
+diff --git a/crates/owly-awdl/src/sync.rs b/crates/owly-awdl/src/sync.rs
+index ecf428f..12a4c84 100644
+--- a/crates/owly-awdl/src/sync.rs
++++ b/crates/owly-awdl/src/sync.rs
+@@ -21,6 +21,11 @@ pub const PERIOD_US: u64 = SLOT_US * crate::channel::SLOTS as u64;
+ 
+ /// AWDL-16: how far from a slot's edges unicast keeps.
+ pub const UNICAST_GUARD_US: u64 = 3 * TU;
++/// How far before a slot's end a fixed radio stops unicast. Measured on a
++/// Galaxy Tab S7+ (QCA6390, frames through the firmware's management queue)
++/// with iPhones on channel 149: frames handed over in the last ~14 TU of a
++/// slot were lost (43-100 %), earlier ones 1-8 %.
++pub const UNICAST_END_GUARD_FIXED_US: u64 = 14 * TU;
+ /// AWDL-16: how far from a slot's edges multicast keeps.
+ pub const MULTICAST_GUARD_US: u64 = 16 * TU;
+ 

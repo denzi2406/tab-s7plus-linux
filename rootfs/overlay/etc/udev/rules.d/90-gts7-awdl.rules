@@ -1,0 +1,2 @@
+# Galaxy Tab S7+: longer TCP minimum RTO on Owly's AirDrop interface (see gts7-awdl-route)
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="awdl0", RUN+="/usr/bin/systemd-run --no-block --quiet /usr/local/sbin/gts7-awdl-route"
