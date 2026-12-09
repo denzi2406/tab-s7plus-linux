@@ -34,9 +34,13 @@ driver behaves as before. The Tab S7+ loads it with
 6) Leaving monitor mode on a chip without rxdma1 left the monitor filter
    on the RX buffer rings; a normal-reception filter is put back. The
    station associates again but encrypted data still needs a driver
-   reload (open).
-Debug aids: exp_txlog=1 logs raw firmware management/data TX status,
-exp_norecover=1 skips firmware crash recovery.
+   reload (open; the rootfs overlay's gts7-wifi-restore does it).
+7) exp_dtx_preamble/_mcs/_nss/_retry/_bw (runtime, 0644): WMI tx_send_params
+   for the injected data frames of 5). Default off (firmware management
+   rate); HT rates did not reduce the loss seen when sending (open).
+Debug aids: exp_txlog=1 logs raw firmware management/data TX status
+(including the first data completions), exp_norecover=1 skips firmware
+crash recovery.
 
 Verified 2026-12-08 on kernel #64 with Owly in exclusive mode (hidden AP,
 channel 44): iPhone 11 Pro -> tablet 1.4 MB JPEG and tablet -> iPhone
@@ -46,7 +50,7 @@ the header as built; 0 kernel warnings.
 
 --- a/drivers/net/wireless/ath/ath11k/core.c
 +++ b/drivers/net/wireless/ath/ath11k/core.c
-@@ -38,6 +38,37 @@
+@@ -38,6 +38,63 @@
  module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
  MODULE_PARM_DESC(ftm_mode, "Boots up in factory test mode");
  
@@ -77,6 +81,32 @@ the header as built; 0 kernel warnings.
 +module_param_named(exp_montx, ath11k_exp_montx, uint, 0644);
 +MODULE_PARM_DESC(exp_montx, "EXPERIMENT: send frames injected on a monitor interface through another started vdev (AP first): 0 off, 1 mgmt, 2 mgmt+data native wifi, 3 mgmt+data raw, 4 injected data via WMI mgmt tx");
 +
++/* TX parameters for injected data frames sent through WMI mgmt tx
++ * (exp_montx=4). exp_dtx_preamble=0 leaves them to the firmware (6 Mbit/s
++ * management rate with its own retries). Bitmasks as in WMI tx_send_params:
++ * preamble bit0 OFDM, bit1 CCK, bit2 HT, bit3 VHT, bit4 HE.
++ */
++unsigned int ath11k_exp_dtx_preamble;
++unsigned int ath11k_exp_dtx_mcs = 0xff;
++unsigned int ath11k_exp_dtx_nss = 0x1;
++unsigned int ath11k_exp_dtx_retry = 2;
++unsigned int ath11k_exp_dtx_bw;
++EXPORT_SYMBOL(ath11k_exp_dtx_preamble);
++EXPORT_SYMBOL(ath11k_exp_dtx_mcs);
++EXPORT_SYMBOL(ath11k_exp_dtx_nss);
++EXPORT_SYMBOL(ath11k_exp_dtx_retry);
++EXPORT_SYMBOL(ath11k_exp_dtx_bw);
++module_param_named(exp_dtx_preamble, ath11k_exp_dtx_preamble, uint, 0644);
++module_param_named(exp_dtx_mcs, ath11k_exp_dtx_mcs, uint, 0644);
++module_param_named(exp_dtx_nss, ath11k_exp_dtx_nss, uint, 0644);
++module_param_named(exp_dtx_retry, ath11k_exp_dtx_retry, uint, 0644);
++module_param_named(exp_dtx_bw, ath11k_exp_dtx_bw, uint, 0644);
++MODULE_PARM_DESC(exp_dtx_preamble, "EXPERIMENT: preamble mask for injected data via WMI (0 = firmware default, 1 OFDM, 4 HT)");
++MODULE_PARM_DESC(exp_dtx_mcs, "EXPERIMENT: MCS mask for injected data via WMI");
++MODULE_PARM_DESC(exp_dtx_nss, "EXPERIMENT: NSS mask for injected data via WMI");
++MODULE_PARM_DESC(exp_dtx_retry, "EXPERIMENT: retry limit for injected data via WMI");
++MODULE_PARM_DESC(exp_dtx_bw, "EXPERIMENT: bandwidth mask for injected data via WMI (0 = default)");
++
 +static unsigned int ath11k_exp_norecover;
 +module_param_named(exp_norecover, ath11k_exp_norecover, uint, 0644);
 +MODULE_PARM_DESC(exp_norecover, "EXPERIMENT: 1 = do not run firmware crash recovery");
@@ -84,7 +114,7 @@ the header as built; 0 kernel warnings.
  static const struct ath11k_hw_params ath11k_hw_params[] = {
  	{
  		.hw_rev = ATH11K_HW_IPQ8074,
-@@ -2541,6 +2572,12 @@
+@@ -2541,6 +2598,12 @@
  		return;
  	}
  
@@ -97,7 +127,7 @@ the header as built; 0 kernel warnings.
  	/* Sometimes the recovery will fail and then the next all recovery fail,
  	 * this is to avoid infinite recovery since it can not recovery success.
  	 */
-@@ -2623,6 +2660,12 @@
+@@ -2623,6 +2686,12 @@
  
  	ab->hw_params = *hw_params;
  
@@ -112,21 +142,24 @@ the header as built; 0 kernel warnings.
  	return 0;
 --- a/drivers/net/wireless/ath/ath11k/core.h
 +++ b/drivers/net/wireless/ath/ath11k/core.h
-@@ -59,6 +59,9 @@
+@@ -59,6 +59,11 @@
  #define ATH11K_SMBIOS_BDF_EXT_MAGIC "BDF_"
  
  extern unsigned int ath11k_frame_mode;
 +extern unsigned int ath11k_qca6390_monitor;
 +extern unsigned int ath11k_exp_txlog;
 +extern unsigned int ath11k_exp_montx;
++extern unsigned int ath11k_exp_dtx_preamble, ath11k_exp_dtx_mcs, ath11k_exp_dtx_nss,
++		    ath11k_exp_dtx_retry, ath11k_exp_dtx_bw;
  extern bool ath11k_ftm_mode;
  
  #define ATH11K_SCAN_TIMEOUT_HZ (20 * HZ)
-@@ -113,6 +116,7 @@
+@@ -113,6 +118,8 @@
  enum ath11k_skb_flags {
  	ATH11K_SKB_HW_80211_ENCAP = BIT(0),
  	ATH11K_SKB_CIPHER_SET = BIT(1),
 +	ATH11K_SKB_EXP_RAW = BIT(2),	/* EXPERIMENT: raw TX of a rerouted monitor frame */
++	ATH11K_SKB_EXP_WMIDATA = BIT(3),	/* EXPERIMENT: injected data sent through WMI mgmt tx */
  };
  
  struct ath11k_skb_cb {
@@ -311,7 +344,18 @@ the header as built; 0 kernel warnings.
  	if (ret)
 --- a/drivers/net/wireless/ath/ath11k/mac.c
 +++ b/drivers/net/wireless/ath/ath11k/mac.c
-@@ -6516,6 +6516,35 @@
+@@ -6250,6 +6250,10 @@
+ 	if (peer_in_unassoc_pool)
+ 		ath11k_cfr_update_unassoc_pool_entry(ar, hdr->addr1);
+ 
++	/* EXPERIMENT: rate/retry for injected data frames (exp_dtx_*) */
++	if ((ATH11K_SKB_CB(skb)->flags & ATH11K_SKB_EXP_WMIDATA) && ath11k_exp_dtx_preamble)
++		tx_params_valid = true;
++
+ 	ret = ath11k_wmi_mgmt_send(ar, arvif->vdev_id, buf_id, skb,
+ 				   tx_params_valid);
+ 	if (ret) {
+@@ -6516,6 +6520,35 @@
  	return 0;
  }
  
@@ -347,7 +391,7 @@ the header as built; 0 kernel warnings.
  static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
  			     struct ieee80211_tx_control *control,
  			     struct sk_buff *skb)
-@@ -6535,11 +6564,68 @@
+@@ -6535,11 +6568,69 @@
  	memset(skb_cb, 0, sizeof(*skb_cb));
  	skb_cb->vif = vif;
  
@@ -407,6 +451,7 @@ the header as built; 0 kernel warnings.
 +			ath11k_info(ar->ab, "EXP montx: injected data fc 0x%04x len %u via WMI mgmt tx on vdev %d\n",
 +				    le16_to_cpu(hdr->frame_control), skb->len,
 +				    arvif->vdev_id);
++		skb_cb->flags |= ATH11K_SKB_EXP_WMIDATA;
 +		ret = ath11k_mac_mgmt_tx(ar, skb, false);
 +		if (ret)
 +			ieee80211_free_txskb(ar->hw, skb);
@@ -429,7 +474,27 @@ the header as built; 0 kernel warnings.
  	cmd->paddr_lo = lower_32_bits(ATH11K_SKB_CB(frame)->paddr);
  	cmd->paddr_hi = upper_32_bits(ATH11K_SKB_CB(frame)->paddr);
  	cmd->frame_len = frame->len;
-@@ -6036,6 +6040,17 @@
+@@ -708,7 +712,18 @@
+ 		params->tlv_header = FIELD_PREP(WMI_TLV_TAG, WMI_TAG_TX_SEND_PARAMS) |
+ 				     FIELD_PREP(WMI_TLV_LEN,
+ 						sizeof(*params) - TLV_HDR_SIZE);
+-		params->tx_params_dword1 |= WMI_TX_PARAMS_DWORD1_CFR_CAPTURE;
++		if (ATH11K_SKB_CB(frame)->flags & ATH11K_SKB_EXP_WMIDATA) {
++			/* EXPERIMENT: injected data, rate and retries from exp_dtx_* */
++			params->tx_params_dword0 =
++				FIELD_PREP(WMI_TX_PARAMS_DWORD0_MCS_MASK, ath11k_exp_dtx_mcs) |
++				FIELD_PREP(WMI_TX_PARAMS_DWORD0_NSS_MASK, ath11k_exp_dtx_nss) |
++				FIELD_PREP(WMI_TX_PARAMS_DWORD0_RETRY_LIMIT, ath11k_exp_dtx_retry);
++			params->tx_params_dword1 =
++				FIELD_PREP(WMI_TX_PARAMS_DWORD1_BW_MASK, ath11k_exp_dtx_bw) |
++				FIELD_PREP(WMI_TX_PARAMS_DWORD1_PREAMBLE_TYPE, ath11k_exp_dtx_preamble);
++		} else {
++			params->tx_params_dword1 |= WMI_TX_PARAMS_DWORD1_CFR_CAPTURE;
++		}
+ 	}
+ 
+ 	ret = ath11k_wmi_cmd_send(wmi, skb, WMI_MGMT_TX_SEND_CMDID);
+@@ -6036,6 +6051,17 @@
  	dma_unmap_single(ar->ab->dev, skb_cb->paddr, msdu->len, DMA_TO_DEVICE);
  
  	info = IEEE80211_SKB_CB(msdu);

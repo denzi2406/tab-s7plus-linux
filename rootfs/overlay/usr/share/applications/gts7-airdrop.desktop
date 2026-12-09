@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AirDrop
+GenericName=Receive files from Apple devices
+Comment=Make this tablet visible to nearby iPhones, iPads and Macs (Owly)
+Exec=/usr/local/bin/gts7-airdrop receive
+Icon=document-share
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=airdrop;iphone;apple;share;owly;

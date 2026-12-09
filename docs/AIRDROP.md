@@ -38,6 +38,13 @@ Normal Wi-Fi is not affected while no monitor interface runs.
    allow_untested = true
    ```
 
+   On this tablet AWDL works best on channel 149 (an iPhone visits 44 too
+   rarely when its own Wi-Fi sits on another 5 GHz channel):
+
+   ```toml
+   channels = [149, 44, 6]
+   ```
+
 4. `owly doctor` should end with `ready`. Then, from a terminal on the tablet
    (Owly's polkit rule allows the radio only from a local session):
 
@@ -46,15 +53,32 @@ Normal Wi-Fi is not affected while no monitor interface runs.
    owly send --to "iPhone name" photo.jpg
    ```
 
+## Desktop integration (KDE Plasma)
+
+The rootfs overlay adds a front end around `owly`:
+
+- **System tray**: an AirDrop widget next to Wi-Fi and Bluetooth (appears
+  after the next login). Its popup has a *Receive* switch with a time limit,
+  *Send a file…* and *Stop AirDrop*.
+- **Dolphin**: right-click a file → *Send via AirDrop*.
+- **App launcher**: *AirDrop* makes the tablet visible for 1, 3 or 10 minutes.
+
+Incoming requests are asked in a dialog (accept within 15 s), files land in
+`~/Downloads`. Behind all three is `/usr/local/bin/gts7-airdrop`
+(`receive [--minutes N]`, `send [FILES]`, `status`, `stop`). After each
+session it reloads the Wi-Fi driver through `pkexec gts7-wifi-restore`; the
+polkit rule `52-gts7-wifi-restore.rules` lets an administrator at the tablet
+do that without a password.
+
 ## Limits
 
 - Exclusive mode: normal Wi-Fi is down while AirDrop runs. Shared mode (AWDL
   beside the Wi-Fi connection) does not work on this chip: the monitor filter
   takes the station's own frames too.
 - **After an Owly session the Wi-Fi connection does not come back by itself**:
-  the station associates but gets no data until the driver reloads.
-  Reload it by hand:
-
-  ```sh
-  sudo sh -c 'rmmod ath11k_pci ath11k; modprobe ath11k_pci'
-  ```
+  the station associates but gets no data until the driver reloads. The
+  desktop front end does that; by hand: `sudo gts7-wifi-restore`.
+- **Sending is slow** (tens of KB/s): data frames go through the firmware's
+  management command, which delays them by a few milliseconds each, so many
+  miss the iPhone's AWDL windows (about a fifth are retransmitted). Receiving
+  runs at normal speed. Send photos, not videos, for now.

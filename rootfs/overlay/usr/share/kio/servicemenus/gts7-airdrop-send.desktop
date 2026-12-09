@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/octet-stream;
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+Actions=gts7AirdropSend;
+X-KDE-Priority=TopLevel
+
+[Desktop Action gts7AirdropSend]
+Name=Send via AirDrop
+Icon=document-share
+Exec=/usr/local/bin/gts7-airdrop send %F

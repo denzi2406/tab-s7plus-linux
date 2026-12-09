@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Galaxy Tab S7+: AirDrop for KDE on top of Owly.
+
+  gts7-airdrop receive [--minutes N]   visible as "Galaxy Tab" for a chosen
+                                       time; each request is asked in a dialog
+  gts7-airdrop send [FILE...]          pick a nearby Apple device and send
+                                       (no files: a file picker opens)
+  gts7-airdrop status                  prints "receive" or "send" while on
+  gts7-airdrop stop                    ends a running session
+
+Owly runs in exclusive mode on the QCA6390, so normal Wi-Fi is off while
+AirDrop runs. Afterwards the Wi-Fi driver has to reload before the
+connection works again (gts7-wifi-restore, through pkexec).
+"""
+import os, re, select, signal, subprocess, sys, threading, time
+
+NAME = "Galaxy Tab"
+DOWNLOADS = os.path.expanduser("~/Downloads")
+LOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "gts7-airdrop.lock")
+TITLE = "AirDrop"
+STOP = False
+CHILDREN = []
+
+
+def on_stop(signum, frame):
+    global STOP
+    STOP = True
+    for p in CHILDREN:
+        if p.poll() is None:
+            p.terminate()
+
+
+def popen(*a, **kw):
+    p = subprocess.Popen(*a, **kw)
+    CHILDREN.append(p)
+    return p
+
+
+def kdialog(*args, check=False):
+    r = subprocess.run(["kdialog", "--title", TITLE, *args], capture_output=True, text=True)
+    return r.stdout.strip() if not check else r.returncode == 0
+
+
+def notify(text, urgency="normal"):
+    subprocess.run(["notify-send", "-a", TITLE, "-i", "document-share", "-u", urgency, TITLE, text])
+
+
+def iface_up(name):
+    return os.path.exists(f"/sys/class/net/{name}")
+
+
+class Radio:
+    """`owly radio up` holds awdl0 until it gets SIGINT."""
+
+    def __init__(self):
+        self.proc = None
+
+    def up(self):
+        self.proc = popen(["owly", "radio", "up"], stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True)
+        for _ in range(60):
+            if iface_up("awdl0"):
+                return True
+            if self.proc.poll() is not None:
+                break
+            time.sleep(0.5)
+        err = self.proc.stderr.read() if self.proc.poll() is not None else ""
+        self.down()
+        kdialog("--error", "AirDrop could not start the radio.\n\n" + (err.strip() or "awdl0 did not come up."))
+        return False
+
+    def down(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGINT)
+            try:
+                self.proc.wait(60)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        # wait until Owly has removed its interfaces before touching Wi-Fi
+        for _ in range(90):
+            if not any(iface_up(i) for i in ("awdl0", "owlymon0", "owlyap0")):
+                break
+            time.sleep(1)
+
+
+def restore_wifi():
+    notify("AirDrop is off. Restoring Wi-Fi (asks for your password)...")
+    r = subprocess.run(["pkexec", "/usr/local/sbin/gts7-wifi-restore"], capture_output=True, text=True)
+    if r.returncode == 0:
+        notify("Wi-Fi is back.")
+    else:
+        notify("Wi-Fi was not restored. Run: sudo gts7-wifi-restore", "critical")
+
+
+def running():
+    """(pid, mode) of a live session, else None."""
+    try:
+        pid, mode = open(LOCK).read().split()
+        os.kill(int(pid), 0)
+        return int(pid), mode
+    except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
+        return None
+
+
+def one_at_a_time(mode):
+    try:
+        fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, f"{os.getpid()} {mode}".encode())
+        os.close(fd)
+        return True
+    except FileExistsError:
+        if running() is None:
+            os.unlink(LOCK)
+            return one_at_a_time(mode)
+        kdialog("--sorry", "AirDrop is already running.")
+        return False
+
+
+# ---------------------------------------------------------------- receive --
+
+def receive(minutes=None):
+    if minutes:
+        return receive_for(minutes)
+    choice = kdialog("--combobox", "Make this tablet visible to nearby iPhones, iPads and Macs as "
+                     f"\"{NAME}\".\n\nWi-Fi is off while AirDrop is on.\n\nVisible for:",
+                     "1 minute", "3 minutes", "10 minutes", "--default", "3 minutes")
+    if not choice:
+        return
+    receive_for(int(choice.split()[0]))
+
+
+def receive_for(minutes):
+    radio = Radio()
+    notify("Starting AirDrop, Wi-Fi goes off...")
+    if not radio.up():
+        restore_wifi()
+        return
+    os.makedirs(DOWNLOADS, exist_ok=True)
+    proc = popen(["owly", "receive", "--dir", DOWNLOADS, "--name", NAME],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    received = []
+
+    def read_stdout():  # one received path (or link) per line
+        for raw in proc.stdout:
+            line = raw.decode(errors="replace").strip()
+            if not line:
+                continue
+            received.append(line)
+            shown = os.path.basename(line) if line.startswith("/") else line
+            notify(f"Received {shown}\nin {DOWNLOADS}" if line.startswith("/") else f"Received link {shown}")
+
+    def read_stderr():  # requests: "... wants to send:" + items + "accept? [y/N] " (no newline)
+        buf = ""
+        fd = proc.stderr.fileno()
+        while True:
+            r, _, _ = select.select([fd], [], [], 1)
+            if not r:
+                if proc.poll() is not None:
+                    return
+                continue
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                return
+            buf += chunk.decode(errors="replace")
+            m = re.search(r'(?s)("(?:[^"\\]|\\.)*") \(("(?:[^"\\]|\\.)*")\) wants to send:\n(.*?)accept\? \[y/N\] ', buf)
+            if not m:
+                buf = buf[-8192:]
+                continue
+            buf = buf[m.end():]
+            who = m.group(1).strip('"')
+            items = "\n".join(l.strip() for l in m.group(3).splitlines() if l.strip())
+            ok = kdialog("--yesno", f"{who} wants to send:\n\n{items}\n\nAccept?",
+                         "--yes-label", "Accept", "--no-label", "Decline", check=True)
+            try:
+                proc.stdin.write(b"y\n" if ok else b"n\n")
+                proc.stdin.flush()
+            except BrokenPipeError:
+                return
+
+    threading.Thread(target=read_stdout, daemon=True).start()
+    threading.Thread(target=read_stderr, daemon=True).start()
+
+    # the status window: closing it (or the timer) ends AirDrop
+    status = popen(["kdialog", "--title", TITLE, "--msgbox",
+                               f"AirDrop is on: this tablet shows up as \"{NAME}\" for {minutes} "
+                               f"minute{'s' if minutes > 1 else ''}.\n\nFiles are saved in {DOWNLOADS}.\n"
+                               "Wi-Fi is off meanwhile.\n\nClose this window to stop AirDrop."])
+    end = time.time() + minutes * 60
+    while time.time() < end and status.poll() is None and proc.poll() is None and not STOP:
+        time.sleep(0.5)
+    if status.poll() is None:
+        status.terminate()
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    radio.down()
+    restore_wifi()
+    if received:
+        notify(f"AirDrop received {len(received)} item{'s' if len(received) > 1 else ''}.")
+
+
+# ------------------------------------------------------------------- send --
+
+def browse():
+    p = popen(["owly", "browse", "--name", NAME, "--seconds", "12"], stdout=subprocess.PIPE,
+              stderr=subprocess.DEVNULL, text=True)
+    out, _ = p.communicate()
+    found = []
+    for line in out.splitlines():
+        # {instance:<14} {name:?} ({addr})
+        m = re.match(r'^(\S+)\s+("(?:[^"\\]|\\.)*")\s+\((.*)\)\s*$', line)
+        if m:
+            found.append((m.group(1), m.group(2)[1:-1].replace('\\"', '"')))
+    return found
+
+
+def send(files):
+    if not files:
+        picked = kdialog("--getopenfilename", os.path.expanduser("~"), "--multiple", "--separate-output")
+        files = [l for l in picked.splitlines() if l]
+        if not files:
+            return
+    files = [f for f in files if os.path.isfile(f)]
+    if not files:
+        kdialog("--sorry", "AirDrop can send files, not folders.")
+        return
+    radio = Radio()
+    error = ""
+    notify("Starting AirDrop, Wi-Fi goes off...")
+    if not radio.up():
+        restore_wifi()
+        return
+    try:
+        while True:
+            notify("Looking for nearby Apple devices... Keep the iPhone unlocked.")
+            found = browse()
+            if found or STOP:
+                break
+            if not kdialog("--warningyesno", "No device found.\n\nOn the iPhone: unlocked, screen on, "
+                           "AirDrop set to Everyone for 10 Minutes.", "--yes-label", "Search again",
+                           "--no-label", "Cancel", check=True):
+                return
+        if STOP:
+            return
+        args = []
+        for i, (instance, name) in enumerate(found):
+            args += [instance, name, "on" if i == 0 else "off"]
+        target = kdialog("--radiolist", f"Send {len(files)} file{'s' if len(files) > 1 else ''} to:", *args)
+        if not target:
+            return
+        total = sum(os.path.getsize(f) for f in files)
+        ref = kdialog("--progressbar", "Waiting for the receiver to accept...", "100").split()
+        def bar(*a):
+            if len(ref) == 2:
+                subprocess.run(["qdbus6", ref[0], ref[1], *a], capture_output=True)
+        p = popen(["owly", "send", "--to", target, "--name", NAME, *files],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out, buf = "", ""
+        while True:
+            chunk = p.stdout.read1(4096) if hasattr(p.stdout, "read1") else p.stdout.read(4096)
+            if not chunk:
+                break
+            buf += chunk.decode(errors="replace")
+            out += chunk.decode(errors="replace")
+            if "accepted" in buf:
+                bar("setLabelText", "Sending...")
+            sent = re.findall(r"(\d+) / (\d+) bytes", buf)
+            if sent:
+                done, size = map(int, sent[-1])
+                bar("Set", "", "value", str(int(100 * done / max(1, size))))
+            buf = buf[-200:]
+        p.wait()
+        bar("close")
+        name = dict(found).get(target, target)
+        if p.returncode == 0 and "delivered" in out:
+            notify(f"Sent to {name}.")
+        elif "declined" in out.lower():
+            notify(f"{name} declined.", "critical")
+        else:
+            last = [l for l in re.split(r"[\r\n]+", out) if l.strip()][-3:]
+            error = f"Sending to {name} failed.\n\n" + "\n".join(last)
+            if "answered /Discover" in out:
+                error += ("\n\nOn the iPhone: unlocked, screen on, and AirDrop set to "
+                          "\"Everyone for 10 Minutes\" (\"Contacts Only\" does not work with Linux).")
+    finally:
+        radio.down()
+        restore_wifi()
+    if error:   # shown after Wi-Fi is back, so the dialog does not hold the radio
+        kdialog("--error", error)
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "status":
+        r = running()
+        if r:
+            print(r[1])
+        return 0
+    if cmd == "stop":
+        r = running()
+        if r:
+            os.kill(r[0], signal.SIGTERM)
+        return 0
+    if cmd not in ("receive", "send"):
+        print(__doc__)
+        return 2
+    if not one_at_a_time(cmd):
+        return 1
+    signal.signal(signal.SIGTERM, on_stop)
+    try:
+        if cmd == "receive":
+            minutes = None
+            if len(sys.argv) > 3 and sys.argv[2] == "--minutes":
+                minutes = max(1, min(60, int(sys.argv[3])))
+            receive(minutes)
+        else:
+            send(sys.argv[2:])
+    finally:
+        try:
+            os.unlink(LOCK)
+        except FileNotFoundError:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Galaxy Tab S7+: after an Owly (AirDrop) session the QCA6390 station gets no
+# data until ath11k reloads. Reload it and reconnect Wi-Fi. Run as root
+# (gts7-airdrop calls it through pkexec).
+IF=wlp1s0
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+for i in awdl0 owlymon0 owlyap0; do [ -e /sys/class/net/$i ] && { echo "Owly is still using the radio ($i)" >&2; exit 1; }; done
+rmmod ath11k_pci 2>/dev/null; sleep 1
+rmmod ath11k 2>/dev/null; sleep 1
+modprobe ath11k_pci || exit 1
+sleep 6
+nmcli device set $IF managed yes >/dev/null 2>&1
+nmcli device connect $IF >/dev/null 2>&1
+i=0
+while [ $i -lt 40 ]; do
+	[ "$(nmcli -g GENERAL.STATE device show $IF 2>/dev/null | cut -d' ' -f1)" = 100 ] && exit 0
+	sleep 1; i=$((i + 1))
+done
+echo "Wi-Fi did not reconnect" >&2
+exit 1

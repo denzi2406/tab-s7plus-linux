@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [ { "Name": "Galaxy Tab S7+ mainline port" } ],
+        "Category": "System Information",
+        "Description": "Send and receive files with nearby iPhones, iPads and Macs (Owly)",
+        "EnabledByDefault": true,
+        "Icon": "document-share",
+        "Id": "org.gts7.airdrop",
+        "License": "GPL-2.0",
+        "Name": "AirDrop",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-NotificationArea": "true",
+    "X-Plasma-NotificationAreaCategory": "Hardware"
+}
