@@ -35,7 +35,7 @@ decoding.
 
 Does **not** work or is missing: fingerprint (the sensor belongs to the
 TrustZone), camera autofocus and image tuning, HEVC Main 10 (the decoder
-gives no 10-bit output here), Galileo (not in the GPS chip). Wi-Fi in
+gives no 10-bit output here). Wi-Fi in
 standby is off by default (it can be turned on, but it costs battery). See
 [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
 
