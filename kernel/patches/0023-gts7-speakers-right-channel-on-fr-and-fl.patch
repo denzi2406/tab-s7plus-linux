@@ -1,0 +1,39 @@
+From: Galaxy Tab S7+ bring-up
+Subject: [PATCH 0023] gts7: speaker stereo - right channel on FR + FL (0x42, 0x43)
+
+The stock DT marks RL (0x41) and FR (0x42) as right-channel amps, which puts
+each channel on a diagonal speaker pair (no stereo in landscape). Measured
+positions (landscape, front camera on top): RR 0x40 top left, RL 0x41 bottom
+left, FR 0x42 top right, FL 0x43 bottom right. Mark FR and FL instead.
+Verified with the internal mics: L plays only on RR + RL, R only on FR + FL.
+---
+--- a/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-audio.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-audio.dtsi
+@@ -140,6 +140,11 @@
+  * All four amps list the reset line: the first one to probe owns and
+  * releases it, the others see -EBUSY and treat it as shared (mainline
+  * cs35l41 behaviour). The stock DT names it on 0x43 only.
++ *
++ * Speaker positions (landscape, front camera on top), measured one amp at
++ * a time: RR 0x40 top left, RL 0x41 bottom left, FR 0x42 top right, FL 0x43
++ * bottom right. So the right channel goes to FR + FL and the left channel
++ * to RR + RL; the prefixes follow the stock DT, not the positions.
+  */
+ &i2c11 {
+ 	clock-frequency = <1000000>;
+@@ -187,7 +192,6 @@
+ 		VP-supply = <&cs35l41_vreg>;
+ 		sound-name-prefix = "RL";
+ 
+-		cirrus,right-channel-amp;
+ 		samsung,factory-cal-name = "gts7xl/cs35l41-rl.cal";
+ 		cirrus,r8q-stock-boost;
+ 		cirrus,boost-peak-milliamp = <4100>;
+@@ -245,6 +249,7 @@
+ 		VP-supply = <&cs35l41_vreg>;
+ 		sound-name-prefix = "FL";
+ 
++		cirrus,right-channel-amp;
+ 		samsung,factory-cal-name = "gts7xl/cs35l41-fl.cal";
+ 		cirrus,r8q-stock-boost;
+ 		cirrus,boost-peak-milliamp = <4100>;

@@ -10,7 +10,7 @@ Topic patches: 0001 (speakers), 0002 (display), 0003 (touch suspend).
 
 Apply:  cd linux-7.3-rc7 && patch -p1 < gts7-all-changes-vs-v7.3-rc7.patch
 diff -uNr a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
---- a/arch/arm64/boot/dts/qcom/Makefile	2026-12-09 22:37:00.986351734 +0100
+--- a/arch/arm64/boot/dts/qcom/Makefile	2026-12-10 16:02:11.812245743 +0100
 +++ b/arch/arm64/boot/dts/qcom/Makefile	2026-12-03 00:21:12.000000000 +0100
 @@ -364,6 +364,22 @@
  dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-sony-xperia-kumano-griffin.dtb
@@ -36,7 +36,7 @@ diff -uNr a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefil
  dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-samsung-x1q.dtb
  dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-sony-xperia-edo-pdx203.dtb
 diff -uNr a/arch/arm64/boot/dts/qcom/sm8250-samsung-common.dtsi b/arch/arm64/boot/dts/qcom/sm8250-samsung-common.dtsi
---- a/arch/arm64/boot/dts/qcom/sm8250-samsung-common.dtsi	2026-12-09 22:37:01.000718677 +0100
+--- a/arch/arm64/boot/dts/qcom/sm8250-samsung-common.dtsi	2026-12-10 16:02:11.832792139 +0100
 +++ b/arch/arm64/boot/dts/qcom/sm8250-samsung-common.dtsi	2026-10-23 15:53:59.000000000 +0200
 @@ -47,9 +47,18 @@
  		ramoops@9fa00000 {
@@ -75,8 +75,8 @@ diff -uNr a/arch/arm64/boot/dts/qcom/sm8250-samsung-common.dtsi b/arch/arm64/boo
  
 diff -uNr a/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-audio.dtsi b/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-audio.dtsi
 --- a/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-audio.dtsi	1970-01-01 01:00:00.000000000 +0100
-+++ b/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-audio.dtsi	2026-11-26 15:25:32.000000000 +0100
-@@ -0,0 +1,325 @@
++++ b/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-audio.dtsi	2026-12-10 15:50:30.000000000 +0100
+@@ -0,0 +1,330 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Galaxy Tab S7+ speaker audio: four CS35L41 smart amps with Samsung's
@@ -219,6 +219,11 @@ diff -uNr a/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-audio.dtsi b/arch
 + * All four amps list the reset line: the first one to probe owns and
 + * releases it, the others see -EBUSY and treat it as shared (mainline
 + * cs35l41 behaviour). The stock DT names it on 0x43 only.
++ *
++ * Speaker positions (landscape, front camera on top), measured one amp at
++ * a time: RR 0x40 top left, RL 0x41 bottom left, FR 0x42 top right, FL 0x43
++ * bottom right. So the right channel goes to FR + FL and the left channel
++ * to RR + RL; the prefixes follow the stock DT, not the positions.
 + */
 +&i2c11 {
 +	clock-frequency = <1000000>;
@@ -266,7 +271,6 @@ diff -uNr a/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-audio.dtsi b/arch
 +		VP-supply = <&cs35l41_vreg>;
 +		sound-name-prefix = "RL";
 +
-+		cirrus,right-channel-amp;
 +		samsung,factory-cal-name = "gts7xl/cs35l41-rl.cal";
 +		cirrus,r8q-stock-boost;
 +		cirrus,boost-peak-milliamp = <4100>;
@@ -324,6 +328,7 @@ diff -uNr a/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-audio.dtsi b/arch
 +		VP-supply = <&cs35l41_vreg>;
 +		sound-name-prefix = "FL";
 +
++		cirrus,right-channel-amp;
 +		samsung,factory-cal-name = "gts7xl/cs35l41-fl.cal";
 +		cirrus,r8q-stock-boost;
 +		cirrus,boost-peak-milliamp = <4100>;
@@ -2800,7 +2805,7 @@ diff -uNr a/arch/arm64/boot/dts/qcom/sm8250-samsung-gts7xlwifi-video.dtsi b/arch
 +	status = "okay";
 +};
 diff -uNr a/Documentation/devicetree/bindings/arm/qcom.yaml b/Documentation/devicetree/bindings/arm/qcom.yaml
---- a/Documentation/devicetree/bindings/arm/qcom.yaml	2026-12-09 22:37:01.017040512 +0100
+--- a/Documentation/devicetree/bindings/arm/qcom.yaml	2026-12-10 16:02:11.853244762 +0100
 +++ b/Documentation/devicetree/bindings/arm/qcom.yaml	2026-10-17 14:24:35.000000000 +0200
 @@ -1103,6 +1103,7 @@
                - qcom,qrb5165-rb5
@@ -2811,7 +2816,7 @@ diff -uNr a/Documentation/devicetree/bindings/arm/qcom.yaml b/Documentation/devi
                - samsung,x1q
                - sony,pdx203-generic
 diff -uNr a/Documentation/devicetree/bindings/cpu/idle-states.yaml b/Documentation/devicetree/bindings/cpu/idle-states.yaml
---- a/Documentation/devicetree/bindings/cpu/idle-states.yaml	2026-12-09 22:37:01.033159322 +0100
+--- a/Documentation/devicetree/bindings/cpu/idle-states.yaml	2026-12-10 16:02:11.873170226 +0100
 +++ b/Documentation/devicetree/bindings/cpu/idle-states.yaml	2026-10-17 22:07:12.000000000 +0200
 @@ -427,6 +427,13 @@
          description:
@@ -2910,7 +2915,7 @@ diff -uNr a/Documentation/devicetree/bindings/display/panel/samsung,amsa24vu01.y
 +
 +...
 diff -uNr a/drivers/base/power/clock_ops.c b/drivers/base/power/clock_ops.c
---- a/drivers/base/power/clock_ops.c	2026-12-09 22:37:01.048210716 +0100
+--- a/drivers/base/power/clock_ops.c	2026-12-10 16:02:11.892243830 +0100
 +++ b/drivers/base/power/clock_ops.c	2026-11-28 22:49:38.000000000 +0100
 @@ -144,7 +144,7 @@
   * @dev: The device for the given clock
@@ -3014,7 +3019,7 @@ diff -uNr a/drivers/base/power/clock_ops.c b/drivers/base/power/clock_ops.c
  EXPORT_SYMBOL_GPL(pm_clk_resume);
  
 diff -uNr a/drivers/bus/mhi/host/internal.h b/drivers/bus/mhi/host/internal.h
---- a/drivers/bus/mhi/host/internal.h	2026-12-09 22:37:01.062532799 +0100
+--- a/drivers/bus/mhi/host/internal.h	2026-12-10 16:02:11.909243424 +0100
 +++ b/drivers/bus/mhi/host/internal.h	2026-11-28 12:00:50.000000000 +0100
 @@ -291,6 +291,8 @@
  
@@ -3026,7 +3031,7 @@ diff -uNr a/drivers/bus/mhi/host/internal.h b/drivers/bus/mhi/host/internal.h
  /* debugfs related functions */
  #ifdef CONFIG_MHI_BUS_DEBUG
 diff -uNr a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
---- a/drivers/bus/mhi/host/main.c	2026-12-09 22:37:01.076292793 +0100
+--- a/drivers/bus/mhi/host/main.c	2026-12-10 16:02:11.926243018 +0100
 +++ b/drivers/bus/mhi/host/main.c	2026-11-28 00:22:39.000000000 +0100
 @@ -1461,6 +1461,16 @@
  	return 0;
@@ -3046,7 +3051,7 @@ diff -uNr a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  		mhi_deinit_chan_ctxt(mhi_cntrl, mhi_chan);
  
 diff -uNr a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
---- a/drivers/bus/mhi/host/pm.c	2026-12-09 22:37:01.090392289 +0100
+--- a/drivers/bus/mhi/host/pm.c	2026-12-10 16:02:11.945847554 +0100
 +++ b/drivers/bus/mhi/host/pm.c	2026-11-28 12:33:04.000000000 +0100
 @@ -874,25 +874,41 @@
  	    atomic_read(&mhi_cntrl->pending_pkts))
@@ -3127,7 +3132,7 @@ diff -uNr a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
  	new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_ENTER);
  	if (new_state != MHI_PM_M3_ENTER) {
 diff -uNr a/drivers/clk/qcom/camcc-sm8250.c b/drivers/clk/qcom/camcc-sm8250.c
---- a/drivers/clk/qcom/camcc-sm8250.c	2026-12-09 22:37:01.104272834 +0100
+--- a/drivers/clk/qcom/camcc-sm8250.c	2026-12-10 16:02:11.959242229 +0100
 +++ b/drivers/clk/qcom/camcc-sm8250.c	2026-11-26 08:29:54.000000000 +0100
 @@ -385,8 +385,14 @@
  	{ P_BI_TCXO, 0 },
@@ -3146,7 +3151,7 @@ diff -uNr a/drivers/clk/qcom/camcc-sm8250.c b/drivers/clk/qcom/camcc-sm8250.c
  
  static const struct freq_tbl ftbl_cam_cc_bps_clk_src[] = {
 diff -uNr a/drivers/clk/qcom/dispcc-sm8250.c b/drivers/clk/qcom/dispcc-sm8250.c
---- a/drivers/clk/qcom/dispcc-sm8250.c	2026-12-09 22:37:01.122678518 +0100
+--- a/drivers/clk/qcom/dispcc-sm8250.c	2026-12-10 16:02:11.973241894 +0100
 +++ b/drivers/clk/qcom/dispcc-sm8250.c	2026-11-26 08:56:19.000000000 +0100
 @@ -147,8 +147,16 @@
  	{ P_DISP_CC_PLL1_OUT_MAIN, 4 },
@@ -3209,7 +3214,7 @@ diff -uNr a/drivers/clk/qcom/dispcc-sm8250.c b/drivers/clk/qcom/dispcc-sm8250.c
  };
  
 diff -uNr a/drivers/clk/qcom/gcc-sm8250.c b/drivers/clk/qcom/gcc-sm8250.c
---- a/drivers/clk/qcom/gcc-sm8250.c	2026-12-09 22:37:01.136214760 +0100
+--- a/drivers/clk/qcom/gcc-sm8250.c	2026-12-10 16:02:11.988941179 +0100
 +++ b/drivers/clk/qcom/gcc-sm8250.c	2026-11-28 09:37:36.000000000 +0100
 @@ -3221,10 +3221,16 @@
  	},
@@ -3229,7 +3234,7 @@ diff -uNr a/drivers/clk/qcom/gcc-sm8250.c b/drivers/clk/qcom/gcc-sm8250.c
  	.pwrsts = PWRSTS_RET_ON,
  };
 diff -uNr a/drivers/cpuidle/dt_idle_states.c b/drivers/cpuidle/dt_idle_states.c
---- a/drivers/cpuidle/dt_idle_states.c	2026-12-09 22:37:01.150051297 +0100
+--- a/drivers/cpuidle/dt_idle_states.c	2026-12-10 16:02:12.004916929 +0100
 +++ b/drivers/cpuidle/dt_idle_states.c	2026-10-17 22:07:12.000000000 +0200
 @@ -77,6 +77,8 @@
  		desc = state_node->name;
@@ -3241,7 +3246,7 @@ diff -uNr a/drivers/cpuidle/dt_idle_states.c b/drivers/cpuidle/dt_idle_states.c
  		idle_state->flags |= CPUIDLE_FLAG_TIMER_STOP;
  	/*
 diff -uNr a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
---- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2026-12-09 22:37:01.165996643 +0100
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2026-12-10 16:02:12.021963482 +0100
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c	2026-10-17 22:07:12.000000000 +0200
 @@ -16,6 +16,16 @@
  
@@ -3297,7 +3302,7 @@ diff -uNr a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a
  
  	if (IS_ERR(mmu))
 diff -uNr a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
---- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c	2026-12-09 22:37:01.181828726 +0100
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c	2026-12-10 16:02:12.038213136 +0100
 +++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c	2026-10-17 22:07:12.000000000 +0200
 @@ -28,6 +28,14 @@
  
@@ -3401,7 +3406,7 @@ diff -uNr a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno
  
  	release_firmware(fw);
 diff -uNr a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
---- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c	2026-12-09 22:37:01.194165734 +0100
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c	2026-12-10 16:02:12.056239910 +0100
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c	2026-12-02 03:14:19.000000000 +0100
 @@ -55,6 +55,11 @@
  bool dpu_use_virtual_planes = true;
@@ -3450,7 +3455,7 @@ diff -uNr a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/d
  	dpu_kms->hw_mdp = dpu_hw_mdptop_init(dev,
  					     dpu_kms->catalog->mdp,
 diff -uNr a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
---- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c	2026-12-09 22:37:01.209238675 +0100
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c	2026-12-10 16:02:12.073938046 +0100
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c	2026-12-02 03:14:47.000000000 +0100
 @@ -350,28 +350,48 @@
  	return true;
@@ -3608,7 +3613,7 @@ diff -uNr a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c b/drivers/gpu/drm/msm/disp/dp
  		DPU_ERROR("failed to reserve hw resources: %d\n", ret);
  
 diff -uNr a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
---- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h	2026-12-09 22:37:01.220839179 +0100
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h	2026-12-10 16:02:12.092140679 +0100
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h	2026-12-02 03:14:19.000000000 +0100
 @@ -25,6 +25,8 @@
   * @hw_sspp: array of sspp hardware resources
@@ -3628,7 +3633,7 @@ diff -uNr a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h b/drivers/gpu/drm/msm/disp/dp
  
  struct dpu_rm_sspp_requirements {
 diff -uNr a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
---- a/drivers/gpu/drm/msm/dp/dp_display.c	2026-12-09 22:37:01.237317391 +0100
+--- a/drivers/gpu/drm/msm/dp/dp_display.c	2026-12-10 16:02:12.106238715 +0100
 +++ b/drivers/gpu/drm/msm/dp/dp_display.c	2026-12-03 02:06:45.000000000 +0100
 @@ -400,6 +400,33 @@
  	return 0;
@@ -3774,7 +3779,7 @@ diff -uNr a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_disp
  
  	return 0;
 diff -uNr a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
---- a/drivers/gpu/drm/panel/Kconfig	2026-12-09 22:37:01.277266837 +0100
+--- a/drivers/gpu/drm/panel/Kconfig	2026-12-10 16:02:12.151690047 +0100
 +++ b/drivers/gpu/drm/panel/Kconfig	2026-10-17 14:20:28.000000000 +0200
 @@ -904,6 +904,16 @@
  	  Say Y or M here if you want to enable support for the
@@ -3794,7 +3799,7 @@ diff -uNr a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
  	tristate "Samsung AMS427AP24 panel with S6E88A0 controller"
  	depends on GPIOLIB && OF && REGULATOR
 diff -uNr a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
---- a/drivers/gpu/drm/panel/Makefile	2026-12-09 22:37:01.289079632 +0100
+--- a/drivers/gpu/drm/panel/Makefile	2026-12-10 16:02:12.166856198 +0100
 +++ b/drivers/gpu/drm/panel/Makefile	2026-10-17 14:19:04.000000000 +0200
 @@ -88,6 +88,7 @@
  obj-$(CONFIG_DRM_PANEL_RONBO_RB070D30) += panel-ronbo-rb070d30.o
@@ -4403,7 +4408,7 @@ diff -uNr a/drivers/gpu/drm/panel/panel-samsung-amsa24vu01.c b/drivers/gpu/drm/p
 +MODULE_DESCRIPTION("DRM driver for the Samsung AMSA24VU01 panel (Galaxy Tab S7+)");
 +MODULE_LICENSE("GPL");
 diff -uNr a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
---- a/drivers/gpu/drm/sysfb/simpledrm.c	2026-12-09 22:37:01.301506661 +0100
+--- a/drivers/gpu/drm/sysfb/simpledrm.c	2026-12-10 16:02:12.181031117 +0100
 +++ b/drivers/gpu/drm/sysfb/simpledrm.c	2026-10-17 22:07:12.000000000 +0200
 @@ -864,8 +864,16 @@
  	/* Connector */
@@ -4424,7 +4429,7 @@ diff -uNr a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.
  		return ERR_PTR(ret);
  	drm_connector_helper_add(connector, &simpledrm_connector_helper_funcs);
 diff -uNr a/drivers/i2c/busses/i2c-qcom-geni.c b/drivers/i2c/busses/i2c-qcom-geni.c
---- a/drivers/i2c/busses/i2c-qcom-geni.c	2026-12-09 22:37:01.313927520 +0100
+--- a/drivers/i2c/busses/i2c-qcom-geni.c	2026-12-10 16:02:12.196085366 +0100
 +++ b/drivers/i2c/busses/i2c-qcom-geni.c	2026-10-17 22:07:12.000000000 +0200
 @@ -183,6 +183,10 @@
   * clk_freq_out = t / t_cycle
@@ -4465,7 +4470,7 @@ diff -uNr a/drivers/i2c/busses/i2c-qcom-geni.c b/drivers/i2c/busses/i2c-qcom-gen
  
  	if (fifo_disable) {
 diff -uNr a/drivers/input/keyboard/Kconfig b/drivers/input/keyboard/Kconfig
---- a/drivers/input/keyboard/Kconfig	2026-12-09 22:37:01.325731566 +0100
+--- a/drivers/input/keyboard/Kconfig	2026-12-10 16:02:12.212764266 +0100
 +++ b/drivers/input/keyboard/Kconfig	2026-11-27 19:17:10.000000000 +0100
 @@ -521,6 +521,18 @@
  	  To compile this driver as a module, choose M here: the module will
@@ -4487,7 +4492,7 @@ diff -uNr a/drivers/input/keyboard/Kconfig b/drivers/input/keyboard/Kconfig
  	tristate "Samsung keypad support"
  	depends on HAS_IOMEM && HAVE_CLK
 diff -uNr a/drivers/input/keyboard/Makefile b/drivers/input/keyboard/Makefile
---- a/drivers/input/keyboard/Makefile	2026-12-09 22:37:01.337256505 +0100
+--- a/drivers/input/keyboard/Makefile	2026-12-10 16:02:12.230235751 +0100
 +++ b/drivers/input/keyboard/Makefile	2026-11-27 19:17:10.000000000 +0100
 @@ -58,6 +58,7 @@
  obj-$(CONFIG_KEYBOARD_QT1070)           += qt1070.o
@@ -5499,7 +5504,7 @@ diff -uNr a/drivers/input/keyboard/samsung-pogo-kbd.c b/drivers/input/keyboard/s
 +MODULE_DESCRIPTION("Samsung Book Cover Keyboard on the Galaxy Tab S7+ pogo connector");
 +MODULE_LICENSE("GPL");
 diff -uNr a/drivers/input/tablet/Kconfig b/drivers/input/tablet/Kconfig
---- a/drivers/input/tablet/Kconfig	2026-12-09 22:37:01.349132498 +0100
+--- a/drivers/input/tablet/Kconfig	2026-12-10 16:02:12.245593870 +0100
 +++ b/drivers/input/tablet/Kconfig	2026-10-17 22:36:49.000000000 +0200
 @@ -77,6 +77,17 @@
  	  To compile this driver as a module, choose M here: the
@@ -5520,7 +5525,7 @@ diff -uNr a/drivers/input/tablet/Kconfig b/drivers/input/tablet/Kconfig
  	tristate "Wacom protocol 4 serial tablet support"
  	select SERIO
 diff -uNr a/drivers/input/tablet/Makefile b/drivers/input/tablet/Makefile
---- a/drivers/input/tablet/Makefile	2026-12-09 22:37:01.360385886 +0100
+--- a/drivers/input/tablet/Makefile	2026-12-10 16:02:12.260466750 +0100
 +++ b/drivers/input/tablet/Makefile	2026-10-17 22:36:49.000000000 +0200
 @@ -9,4 +9,5 @@
  obj-$(CONFIG_TABLET_USB_HANWANG) += hanwang.o
@@ -6319,7 +6324,7 @@ diff -uNr a/drivers/input/touchscreen/fts5cu56a.c b/drivers/input/touchscreen/ft
 +MODULE_DESCRIPTION("STM FTS5CU56A/FTS1BA90A (Samsung TSP) touchscreen driver");
 +MODULE_LICENSE("GPL");
 diff -uNr a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
---- a/drivers/input/touchscreen/Kconfig	2026-12-09 22:37:01.374685777 +0100
+--- a/drivers/input/touchscreen/Kconfig	2026-12-10 16:02:12.276774417 +0100
 +++ b/drivers/input/touchscreen/Kconfig	2026-10-17 22:28:39.000000000 +0200
 @@ -1240,6 +1240,13 @@
  	  To compile this driver as a module, choose M here: the
@@ -6336,7 +6341,7 @@ diff -uNr a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfi
  	tristate "STMicroelectronics STMFTS touchscreen"
  	depends on I2C
 diff -uNr a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
---- a/drivers/input/touchscreen/Makefile	2026-12-09 22:37:01.388088433 +0100
+--- a/drivers/input/touchscreen/Makefile	2026-12-10 16:02:12.296759564 +0100
 +++ b/drivers/input/touchscreen/Makefile	2026-10-17 22:28:15.000000000 +0200
 @@ -81,6 +81,7 @@
  obj-$(CONFIG_TOUCHSCREEN_SILEAD)	+= silead.o
@@ -6347,7 +6352,7 @@ diff -uNr a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makef
  obj-$(CONFIG_TOUCHSCREEN_STMPE)		+= stmpe-ts.o
  obj-$(CONFIG_TOUCHSCREEN_SUN4I)		+= sun4i-ts.o
 diff -uNr a/drivers/Kconfig b/drivers/Kconfig
---- a/drivers/Kconfig	2026-12-09 22:37:01.402144427 +0100
+--- a/drivers/Kconfig	2026-12-10 16:02:12.316776147 +0100
 +++ b/drivers/Kconfig	2026-10-19 19:35:26.000000000 +0200
 @@ -91,6 +91,8 @@
  
@@ -6359,7 +6364,7 @@ diff -uNr a/drivers/Kconfig b/drivers/Kconfig
  
  source "drivers/thermal/Kconfig"
 diff -uNr a/drivers/Makefile b/drivers/Makefile
---- a/drivers/Makefile	2026-12-09 22:37:01.418357069 +0100
+--- a/drivers/Makefile	2026-12-10 16:02:12.335233240 +0100
 +++ b/drivers/Makefile	2026-10-19 19:53:48.000000000 +0200
 @@ -198,3 +198,4 @@
  
@@ -6367,7 +6372,7 @@ diff -uNr a/drivers/Makefile b/drivers/Makefile
  obj-$(CONFIG_S390)		+= s390/
 +obj-$(subst m,y,$(CONFIG_SEC_GTS7_POWER))	+= samsung/
 diff -uNr a/drivers/media/i2c/dw9807-vcm.c b/drivers/media/i2c/dw9807-vcm.c
---- a/drivers/media/i2c/dw9807-vcm.c	2026-12-09 22:37:01.433033377 +0100
+--- a/drivers/media/i2c/dw9807-vcm.c	2026-12-10 16:02:12.354056041 +0100
 +++ b/drivers/media/i2c/dw9807-vcm.c	2026-11-29 05:19:28.000000000 +0100
 @@ -6,7 +6,9 @@
  #include <linux/i2c.h>
@@ -6707,7 +6712,7 @@ diff -uNr a/drivers/media/i2c/dw9807-vcm.c b/drivers/media/i2c/dw9807-vcm.c
  };
  
 diff -uNr a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
---- a/drivers/media/i2c/Kconfig	2026-12-09 22:37:01.446309300 +0100
+--- a/drivers/media/i2c/Kconfig	2026-12-10 16:02:12.370153071 +0100
 +++ b/drivers/media/i2c/Kconfig	2026-10-20 20:52:27.000000000 +0200
 @@ -804,6 +804,17 @@
  	  To compile this driver as a module, choose M here: the
@@ -6728,7 +6733,7 @@ diff -uNr a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
  	tristate "Samsung S5K5BAF sensor support"
  	help
 diff -uNr a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
---- a/drivers/media/i2c/Makefile	2026-12-09 22:37:01.459543095 +0100
+--- a/drivers/media/i2c/Makefile	2026-12-10 16:02:12.386857545 +0100
 +++ b/drivers/media/i2c/Makefile	2026-10-20 20:52:27.000000000 +0200
 @@ -130,6 +130,7 @@
  obj-$(CONFIG_VIDEO_RJ54N1) += rj54n1cb0c.o
@@ -6739,7 +6744,7 @@ diff -uNr a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
  obj-$(CONFIG_VIDEO_S5K6A3) += s5k6a3.o
  obj-$(CONFIG_VIDEO_S5KJN1) += s5kjn1.o
 diff -uNr a/drivers/media/i2c/s5k3m5.c b/drivers/media/i2c/s5k3m5.c
---- a/drivers/media/i2c/s5k3m5.c	2026-12-09 22:37:01.471062169 +0100
+--- a/drivers/media/i2c/s5k3m5.c	2026-12-10 16:02:12.403813545 +0100
 +++ b/drivers/media/i2c/s5k3m5.c	2026-11-27 19:05:42.000000000 +0100
 @@ -16,6 +16,7 @@
  
@@ -9337,7 +9342,7 @@ diff -uNr a/drivers/media/i2c/s5k-gts7.c b/drivers/media/i2c/s5k-gts7.c
 +MODULE_DESCRIPTION("Samsung S5K4HA/S5K5E9 image sensor driver (Galaxy Tab S7+)");
 +MODULE_LICENSE("GPL");
 diff -uNr a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
---- a/drivers/media/platform/qcom/camss/camss-vfe.c	2026-12-09 22:37:01.482032537 +0100
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c	2026-12-10 16:02:12.426231065 +0100
 +++ b/drivers/media/platform/qcom/camss/camss-vfe.c	2026-10-20 17:16:31.000000000 +0200
 @@ -0,0 +1,2196 @@
 +// SPDX-License-Identifier: GPL-2.0
@@ -11537,7 +11542,7 @@ diff -uNr a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platfo
 +	return vfe->camss->res->vfe_res[vfe->id].vfe.is_lite;
 +}
 diff -uNr a/drivers/media/platform/qcom/iris/iris_core.h b/drivers/media/platform/qcom/iris/iris_core.h
---- a/drivers/media/platform/qcom/iris/iris_core.h	2026-12-09 22:37:01.507331106 +0100
+--- a/drivers/media/platform/qcom/iris/iris_core.h	2026-12-10 16:02:12.469230037 +0100
 +++ b/drivers/media/platform/qcom/iris/iris_core.h	2026-11-27 22:06:24.000000000 +0100
 @@ -73,6 +73,7 @@
   * @hfi_sys_ops: iris HFI system ops
@@ -11556,7 +11561,7 @@ diff -uNr a/drivers/media/platform/qcom/iris/iris_core.h b/drivers/media/platfor
  	struct list_head			instances;
  	/* encoder and decoder have overlapping caps, so two different arrays are required */
 diff -uNr a/drivers/media/platform/qcom/iris/iris_ctrls.c b/drivers/media/platform/qcom/iris/iris_ctrls.c
---- a/drivers/media/platform/qcom/iris/iris_ctrls.c	2026-12-09 22:37:01.523310163 +0100
+--- a/drivers/media/platform/qcom/iris/iris_ctrls.c	2026-12-10 16:02:12.492229487 +0100
 +++ b/drivers/media/platform/qcom/iris/iris_ctrls.c	2026-11-29 05:49:05.000000000 +0100
 @@ -156,6 +156,10 @@
  		return LAYER5_BITRATE_HEVC;
@@ -11610,7 +11615,7 @@ diff -uNr a/drivers/media/platform/qcom/iris/iris_ctrls.c b/drivers/media/platfo
  {
  	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
 diff -uNr a/drivers/media/platform/qcom/iris/iris_ctrls.h b/drivers/media/platform/qcom/iris/iris_ctrls.h
---- a/drivers/media/platform/qcom/iris/iris_ctrls.h	2026-12-09 22:37:01.534705772 +0100
+--- a/drivers/media/platform/qcom/iris/iris_ctrls.h	2026-12-10 16:02:12.514228962 +0100
 +++ b/drivers/media/platform/qcom/iris/iris_ctrls.h	2026-11-29 05:49:19.000000000 +0100
 @@ -49,6 +49,7 @@
  int iris_set_layer_bitrate(struct iris_inst *inst, enum platform_inst_fw_cap_type cap_id);
@@ -11621,7 +11626,7 @@ diff -uNr a/drivers/media/platform/qcom/iris/iris_ctrls.h b/drivers/media/platfo
  
  #endif
 diff -uNr a/drivers/media/platform/qcom/iris/iris_hfi_common.c b/drivers/media/platform/qcom/iris/iris_hfi_common.c
---- a/drivers/media/platform/qcom/iris/iris_hfi_common.c	2026-12-09 22:37:01.546111148 +0100
+--- a/drivers/media/platform/qcom/iris/iris_hfi_common.c	2026-12-10 16:02:12.534821530 +0100
 +++ b/drivers/media/platform/qcom/iris/iris_hfi_common.c	2026-11-27 22:06:24.000000000 +0100
 @@ -105,12 +105,18 @@
  		return IRQ_NONE;
@@ -11643,7 +11648,7 @@ diff -uNr a/drivers/media/platform/qcom/iris/iris_hfi_common.c b/drivers/media/p
  		enable_irq(irq);
  
 diff -uNr a/drivers/media/platform/qcom/iris/iris_hfi_gen1.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1.c
---- a/drivers/media/platform/qcom/iris/iris_hfi_gen1.c	2026-12-09 22:37:01.558869341 +0100
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1.c	2026-12-10 16:02:12.551600686 +0100
 +++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1.c	2026-11-29 05:49:20.000000000 +0100
 @@ -30,6 +30,24 @@
  		.hfi_id = HFI_PROPERTY_PARAM_WORK_MODE,
@@ -11671,7 +11676,7 @@ diff -uNr a/drivers/media/platform/qcom/iris/iris_hfi_gen1.c b/drivers/media/pla
  
  static const struct platform_inst_fw_cap inst_fw_cap_sm8250_enc[] = {
 diff -uNr a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
---- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c	2026-12-09 22:37:01.575513580 +0100
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c	2026-12-10 16:02:12.566196351 +0100
 +++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c	2026-11-29 13:05:56.000000000 +0100
 @@ -3,6 +3,7 @@
   * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
@@ -11787,7 +11792,7 @@ diff -uNr a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/m
  	return hfi_gen1_set_property(inst, ptype, &fs, sizeof(fs));
  }
 diff -uNr a/drivers/media/platform/qcom/iris/iris_hfi_gen1_defines.h b/drivers/media/platform/qcom/iris/iris_hfi_gen1_defines.h
---- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_defines.h	2026-12-09 22:37:01.589892577 +0100
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_defines.h	2026-12-10 16:02:12.580781594 +0100
 +++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_defines.h	2026-11-29 05:48:59.000000000 +0100
 @@ -68,9 +68,13 @@
  
@@ -11804,7 +11809,7 @@ diff -uNr a/drivers/media/platform/qcom/iris/iris_hfi_gen1_defines.h b/drivers/m
  #define HFI_BUFFER_OUTPUT				0x2
  #define HFI_BUFFER_OUTPUT2				0x3
 diff -uNr a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
---- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c	2026-12-09 22:37:01.601756245 +0100
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c	2026-12-10 16:02:12.596085110 +0100
 +++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c	2026-11-29 13:05:56.000000000 +0100
 @@ -3,6 +3,7 @@
   * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
@@ -11860,7 +11865,7 @@ diff -uNr a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/
  	}
  }
 diff -uNr a/drivers/media/platform/qcom/iris/iris_platform_common.h b/drivers/media/platform/qcom/iris/iris_platform_common.h
---- a/drivers/media/platform/qcom/iris/iris_platform_common.h	2026-12-09 22:37:01.614007085 +0100
+--- a/drivers/media/platform/qcom/iris/iris_platform_common.h	2026-12-10 16:02:12.611617215 +0100
 +++ b/drivers/media/platform/qcom/iris/iris_platform_common.h	2026-11-29 05:49:01.000000000 +0100
 @@ -186,6 +186,8 @@
  	LAYER5_BITRATE_HEVC,
@@ -11872,7 +11877,7 @@ diff -uNr a/drivers/media/platform/qcom/iris/iris_platform_common.h b/drivers/me
  };
  
 diff -uNr a/drivers/media/platform/qcom/iris/iris_vpu_common.c b/drivers/media/platform/qcom/iris/iris_vpu_common.c
---- a/drivers/media/platform/qcom/iris/iris_vpu_common.c	2026-12-09 22:37:01.644868414 +0100
+--- a/drivers/media/platform/qcom/iris/iris_vpu_common.c	2026-12-10 16:02:12.651697532 +0100
 +++ b/drivers/media/platform/qcom/iris/iris_vpu_common.c	2026-11-27 22:06:24.000000000 +0100
 @@ -235,9 +235,15 @@
  	core->iris_platform_data->vpu_ops->power_off_hw(core);
@@ -11900,7 +11905,7 @@ diff -uNr a/drivers/media/platform/qcom/iris/iris_vpu_common.c b/drivers/media/p
  
  	return 0;
 diff -uNr a/drivers/mfd/max77705.c b/drivers/mfd/max77705.c
---- a/drivers/mfd/max77705.c	2026-12-09 22:37:01.657965300 +0100
+--- a/drivers/mfd/max77705.c	2026-12-10 16:02:12.667225304 +0100
 +++ b/drivers/mfd/max77705.c	2026-10-17 22:07:12.000000000 +0200
 @@ -105,8 +105,17 @@
  		return -ENODEV;
@@ -11922,7 +11927,7 @@ diff -uNr a/drivers/mfd/max77705.c b/drivers/mfd/max77705.c
  	/* Active Discharge Enable */
  	regmap_update_bits(max77705->regmap, MAX77705_PMIC_REG_MAINCTRL1, 1, 1);
 diff -uNr a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
---- a/drivers/misc/fastrpc.c	2026-12-09 22:37:01.674889156 +0100
+--- a/drivers/misc/fastrpc.c	2026-12-10 16:02:12.687224826 +0100
 +++ b/drivers/misc/fastrpc.c	2026-11-28 00:37:11.000000000 +0100
 @@ -19,6 +19,7 @@
  #include <linux/rpmsg.h>
@@ -12028,7 +12033,7 @@ diff -uNr a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
  	 * interrupt context so schedule it through a worker thread to
  	 * avoid a kernel BUG.
 diff -uNr a/drivers/net/wireless/ath/ath11k/ce.c b/drivers/net/wireless/ath/ath11k/ce.c
---- a/drivers/net/wireless/ath/ath11k/ce.c	2026-12-09 22:37:01.687523876 +0100
+--- a/drivers/net/wireless/ath/ath11k/ce.c	2026-12-10 16:02:12.708224324 +0100
 +++ b/drivers/net/wireless/ath/ath11k/ce.c	2026-12-03 01:42:05.000000000 +0100
 @@ -872,6 +872,15 @@
  		pipe = &ab->ce.ce_pipe[pipe_num];
@@ -12047,7 +12052,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/ce.c b/drivers/net/wireless/ath/ath1
  		ath11k_ce_poll_send_completed(ab, pipe_num);
  
 diff -uNr a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
---- a/drivers/net/wireless/ath/ath11k/core.c	2026-12-09 22:37:01.703931769 +0100
+--- a/drivers/net/wireless/ath/ath11k/core.c	2026-12-10 16:02:12.730947481 +0100
 +++ b/drivers/net/wireless/ath/ath11k/core.c	2026-12-09 22:14:18.000000000 +0100
 @@ -38,6 +38,78 @@
  module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
@@ -12155,7 +12160,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/at
  
  	return 0;
 diff -uNr a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/ath11k/core.h
---- a/drivers/net/wireless/ath/ath11k/core.h	2026-12-09 22:37:01.718028489 +0100
+--- a/drivers/net/wireless/ath/ath11k/core.h	2026-12-10 16:02:12.747612957 +0100
 +++ b/drivers/net/wireless/ath/ath11k/core.h	2026-12-09 22:14:18.000000000 +0100
 @@ -59,6 +59,12 @@
  #define ATH11K_SMBIOS_BDF_EXT_MAGIC "BDF_"
@@ -12189,7 +12194,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/at
  
  		const struct ath11k_pci_ops *ops;
 diff -uNr a/drivers/net/wireless/ath/ath11k/dp.c b/drivers/net/wireless/ath/ath11k/dp.c
---- a/drivers/net/wireless/ath/ath11k/dp.c	2026-12-09 22:37:01.733583376 +0100
+--- a/drivers/net/wireless/ath/ath11k/dp.c	2026-12-10 16:02:12.766719455 +0100
 +++ b/drivers/net/wireless/ath/ath11k/dp.c	2026-12-09 22:14:18.000000000 +0100
 @@ -842,7 +842,14 @@
  		for (j = 0; j < ab->hw_params.num_rxdma_per_pdev; j++) {
@@ -12244,7 +12249,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/dp.c b/drivers/net/wireless/ath/ath1
  
  fail_link_desc_cleanup:
 diff -uNr a/drivers/net/wireless/ath/ath11k/dp_rx.c b/drivers/net/wireless/ath/ath11k/dp_rx.c
---- a/drivers/net/wireless/ath/ath11k/dp_rx.c	2026-12-09 22:37:01.750214228 +0100
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c	2026-12-10 16:02:12.787061179 +0100
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c	2026-12-09 22:14:18.000000000 +0100
 @@ -5,6 +5,7 @@
   */
@@ -12400,7 +12405,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/dp_rx.c b/drivers/net/wireless/ath/a
  			}
  		}
 diff -uNr a/drivers/net/wireless/ath/ath11k/dp_tx.c b/drivers/net/wireless/ath/ath11k/dp_tx.c
---- a/drivers/net/wireless/ath/ath11k/dp_tx.c	2026-12-09 22:37:01.766001211 +0100
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c	2026-12-10 16:02:12.807221958 +0100
 +++ b/drivers/net/wireless/ath/ath11k/dp_tx.c	2026-12-09 22:14:18.000000000 +0100
 @@ -141,6 +141,8 @@
  		     FIELD_PREP(DP_TX_DESC_ID_MSDU_ID, ret) |
@@ -12498,7 +12503,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/dp_tx.c b/drivers/net/wireless/ath/a
  
  	if (ret)
 diff -uNr a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
---- a/drivers/net/wireless/ath/ath11k/mac.c	2026-12-09 22:37:01.781521551 +0100
+--- a/drivers/net/wireless/ath/ath11k/mac.c	2026-12-10 16:02:12.827221479 +0100
 +++ b/drivers/net/wireless/ath/ath11k/mac.c	2026-12-09 22:36:57.000000000 +0100
 @@ -6250,6 +6250,10 @@
  	if (peer_in_unassoc_pool)
@@ -12666,7 +12671,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath
  	mutex_lock(&ar->conf_mutex);
  
 diff -uNr a/drivers/net/wireless/ath/ath11k/pci.c b/drivers/net/wireless/ath/ath11k/pci.c
---- a/drivers/net/wireless/ath/ath11k/pci.c	2026-12-09 22:37:01.793274019 +0100
+--- a/drivers/net/wireless/ath/ath11k/pci.c	2026-12-10 16:02:12.847221001 +0100
 +++ b/drivers/net/wireless/ath/ath11k/pci.c	2026-11-28 12:08:48.000000000 +0100
 @@ -7,6 +7,7 @@
  #include <linux/module.h>
@@ -12818,7 +12823,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/pci.c b/drivers/net/wireless/ath/ath
  	 * even error happens, to allow system suspend/hibernation survive.
  	 */
 diff -uNr a/drivers/net/wireless/ath/ath11k/qmi.c b/drivers/net/wireless/ath/ath11k/qmi.c
---- a/drivers/net/wireless/ath/ath11k/qmi.c	2026-12-09 22:37:01.806395192 +0100
+--- a/drivers/net/wireless/ath/ath11k/qmi.c	2026-12-10 16:02:12.865913006 +0100
 +++ b/drivers/net/wireless/ath/ath11k/qmi.c	2026-11-28 11:50:30.000000000 +0100
 @@ -1711,6 +1711,8 @@
  {
@@ -12845,7 +12850,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/qmi.c b/drivers/net/wireless/ath/ath
  		req.nm_modem_valid = 1;
  
 diff -uNr a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
---- a/drivers/net/wireless/ath/ath11k/wmi.c	2026-12-09 22:37:01.820830450 +0100
+--- a/drivers/net/wireless/ath/ath11k/wmi.c	2026-12-10 16:02:12.886220069 +0100
 +++ b/drivers/net/wireless/ath/ath11k/wmi.c	2026-12-09 22:14:18.000000000 +0100
 @@ -688,6 +688,10 @@
  	cmd->vdev_id = vdev_id;
@@ -12983,7 +12988,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath
  }
  
 diff -uNr a/drivers/net/wireless/ath/ath11k/wmi.h b/drivers/net/wireless/ath/ath11k/wmi.h
---- a/drivers/net/wireless/ath/ath11k/wmi.h	2026-12-09 22:37:01.837150277 +0100
+--- a/drivers/net/wireless/ath/ath11k/wmi.h	2026-12-10 16:02:12.905219615 +0100
 +++ b/drivers/net/wireless/ath/ath11k/wmi.h	2026-12-02 01:22:21.000000000 +0100
 @@ -6065,6 +6065,37 @@
  	u32 event_bitmap;
@@ -13033,7 +13038,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/wmi.h b/drivers/net/wireless/ath/ath
  				  u32 filter_bitmap, bool enable);
  int ath11k_wmi_arp_ns_offload(struct ath11k *ar,
 diff -uNr a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/ath11k/wow.c
---- a/drivers/net/wireless/ath/ath11k/wow.c	2026-12-09 22:37:01.852631888 +0100
+--- a/drivers/net/wireless/ath/ath11k/wow.c	2026-12-10 16:02:12.921219232 +0100
 +++ b/drivers/net/wireless/ath/ath11k/wow.c	2026-12-02 01:22:37.000000000 +0100
 @@ -16,6 +16,22 @@
  #include "wow.h"
@@ -13078,7 +13083,7 @@ diff -uNr a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/ath
  }
  
 diff -uNr a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
---- a/drivers/pci/controller/dwc/pcie-qcom.c	2026-12-09 22:37:01.868474783 +0100
+--- a/drivers/pci/controller/dwc/pcie-qcom.c	2026-12-10 16:02:12.937218850 +0100
 +++ b/drivers/pci/controller/dwc/pcie-qcom.c	2026-11-28 12:27:52.000000000 +0100
 @@ -32,9 +32,11 @@
  #include <linux/phy/phy.h>
@@ -68920,7 +68925,7 @@ diff -uNr a/drivers/samsung/usb_manager/usb_typec_manager_notifier.c b/drivers/s
 +EXPORT_SYMBOL_GPL(manager_notifier_unregister);
 +EXPORT_SYMBOL_GPL(manager_device);
 diff -uNr a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
---- a/drivers/ufs/core/ufshcd.c	2026-12-09 22:37:01.884167479 +0100
+--- a/drivers/ufs/core/ufshcd.c	2026-12-10 16:02:12.954218444 +0100
 +++ b/drivers/ufs/core/ufshcd.c	2026-11-27 10:21:27.000000000 +0100
 @@ -1359,9 +1359,13 @@
  {
@@ -68975,7 +68980,7 @@ diff -uNr a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
  
  	if (!cur_buf) {
 diff -uNr a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
---- a/drivers/ufs/host/ufs-qcom.c	2026-12-09 22:37:01.897342049 +0100
+--- a/drivers/ufs/host/ufs-qcom.c	2026-12-10 16:02:12.975217942 +0100
 +++ b/drivers/ufs/host/ufs-qcom.c	2026-11-26 08:42:27.000000000 +0100
 @@ -356,6 +356,15 @@
  {
@@ -76683,7 +76688,7 @@ diff -uNr a/include/linux/samsung/wakelock.h b/include/linux/samsung/wakelock.h
 +
 +#endif
 diff -uNr a/net/qrtr/mhi.c b/net/qrtr/mhi.c
---- a/net/qrtr/mhi.c	2026-12-09 22:37:01.912590236 +0100
+--- a/net/qrtr/mhi.c	2026-12-10 16:02:12.995994248 +0100
 +++ b/net/qrtr/mhi.c	2026-11-28 10:42:46.000000000 +0100
 @@ -14,6 +14,7 @@
  	struct qrtr_endpoint ep;
@@ -76744,7 +76749,7 @@ diff -uNr a/net/qrtr/mhi.c b/net/qrtr/mhi.c
  	rc = mhi_prepare_for_transfer(mhi_dev);
  	if (rc) {
 diff -uNr a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
---- a/sound/soc/codecs/cs35l41.c	2026-12-09 22:37:01.926061731 +0100
+--- a/sound/soc/codecs/cs35l41.c	2026-12-10 16:02:13.014132351 +0100
 +++ b/sound/soc/codecs/cs35l41.c	2026-10-19 17:22:59.000000000 +0200
 @@ -14,8 +14,10 @@
  #include <linux/kernel.h>
@@ -78415,7 +78420,7 @@ diff -uNr a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  MODULE_LICENSE("GPL");
 +MODULE_IMPORT_NS("FW_CS_DSP");
 diff -uNr a/sound/soc/codecs/cs35l41.h b/sound/soc/codecs/cs35l41.h
---- a/sound/soc/codecs/cs35l41.h	2026-12-09 22:37:01.939995074 +0100
+--- a/sound/soc/codecs/cs35l41.h	2026-12-10 16:02:13.030839707 +0100
 +++ b/sound/soc/codecs/cs35l41.h	2026-10-19 17:23:01.000000000 +0200
 @@ -11,6 +11,7 @@
  #define __CS35L41_H__
@@ -78512,7 +78517,7 @@ diff -uNr a/sound/soc/codecs/cs35l41.h b/sound/soc/codecs/cs35l41.h
  
  int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *hw_cfg);
 diff -uNr a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
---- a/sound/soc/qcom/Kconfig	2026-12-09 22:37:01.955683366 +0100
+--- a/sound/soc/qcom/Kconfig	2026-12-10 16:02:13.051083273 +0100
 +++ b/sound/soc/qcom/Kconfig	2026-10-19 16:26:29.000000000 +0200
 @@ -156,6 +156,17 @@
  	 audio drivers. This includes q6asm, q6adm,
@@ -78533,7 +78538,7 @@ diff -uNr a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
  	tristate "SoC Machine driver for MSM8996 and APQ8096 boards"
  	depends on QCOM_APR
 diff -uNr a/sound/soc/qcom/Makefile b/sound/soc/qcom/Makefile
---- a/sound/soc/qcom/Makefile	2026-12-09 22:37:01.968648758 +0100
+--- a/sound/soc/qcom/Makefile	2026-12-10 16:02:13.072840735 +0100
 +++ b/sound/soc/qcom/Makefile	2026-10-19 16:23:46.000000000 +0200
 @@ -42,6 +42,7 @@
  obj-$(CONFIG_SND_SOC_SM8250) += snd-soc-sm8250.o
@@ -78544,7 +78549,7 @@ diff -uNr a/sound/soc/qcom/Makefile b/sound/soc/qcom/Makefile
  obj-$(CONFIG_SND_SOC_QCOM_OFFLOAD_UTILS) += snd-soc-qcom-offload-utils.o
  
 diff -uNr a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
---- a/sound/soc/qcom/qdsp6/q6afe.c	2026-12-09 22:37:01.980819723 +0100
+--- a/sound/soc/qcom/qdsp6/q6afe.c	2026-12-10 16:02:13.089215216 +0100
 +++ b/sound/soc/qcom/qdsp6/q6afe.c	2026-11-26 11:12:37.000000000 +0100
 @@ -396,6 +396,8 @@
  	wait_queue_head_t wait;
@@ -78661,7 +78666,7 @@ diff -uNr a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
  	return ret;
  }
 diff -uNr a/sound/soc/qcom/qdsp6/q6afe-dai.c b/sound/soc/qcom/qdsp6/q6afe-dai.c
---- a/sound/soc/qcom/qdsp6/q6afe-dai.c	2026-12-09 22:37:01.994643958 +0100
+--- a/sound/soc/qcom/qdsp6/q6afe-dai.c	2026-12-10 16:02:13.106214810 +0100
 +++ b/sound/soc/qcom/qdsp6/q6afe-dai.c	2026-10-19 16:23:46.000000000 +0200
 @@ -278,6 +278,9 @@
  	tdm->data_align_type = dai_data->priv[dai->id].data_align;
@@ -78674,7 +78679,7 @@ diff -uNr a/sound/soc/qcom/qdsp6/q6afe-dai.c b/sound/soc/qcom/qdsp6/q6afe-dai.c
  	return 0;
  }
 diff -uNr a/sound/soc/qcom/qdsp6/q6afe.h b/sound/soc/qcom/qdsp6/q6afe.h
---- a/sound/soc/qcom/qdsp6/q6afe.h	2026-12-09 22:37:02.011481298 +0100
+--- a/sound/soc/qcom/qdsp6/q6afe.h	2026-12-10 16:02:13.126621219 +0100
 +++ b/sound/soc/qcom/qdsp6/q6afe.h	2026-10-19 16:23:46.000000000 +0200
 @@ -190,6 +190,9 @@
  	u16	sync_mode;
@@ -78687,7 +78692,7 @@ diff -uNr a/sound/soc/qcom/qdsp6/q6afe.h b/sound/soc/qcom/qdsp6/q6afe.h
  	u16	slot_mask;
  	u32	data_align_type;
 diff -uNr a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
---- a/sound/soc/qcom/qdsp6/q6asm-dai.c	2026-12-09 22:37:02.027916858 +0100
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c	2026-12-10 16:02:13.146921499 +0100
 +++ b/sound/soc/qcom/qdsp6/q6asm-dai.c	2026-11-29 03:50:09.000000000 +0100
 @@ -71,6 +71,7 @@
  	uint32_t stream_id;
