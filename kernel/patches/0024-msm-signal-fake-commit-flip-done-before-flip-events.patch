@@ -1,0 +1,42 @@
+From: Galaxy Tab S7+ bring-up
+Subject: [PATCH 0024] drm/msm: signal the fake commit's flip_done before the flip events
+
+msm_atomic_commit_tail() sends the page flip events from
+kms->funcs->complete_commit(), before drm_atomic_helper_commit_hw_done().
+Planes and connectors that have no CRTC in a commit (old and new) are
+tracked by state->fake_commit, whose flip_done the helpers only complete
+in drm_atomic_helper_commit_hw_done(). A compositor that commits again
+as soon as it gets the event can run drm_atomic_helper_setup_commit()
+in that window and gets -EBUSY:
+
+  [PLANE:82:plane-6] busy with a previous commit
+
+Seen with KWin 6.8 on the Galaxy Tab S7+ (SM8250, command mode DSI
+panel at 120 Hz): the next commit came 0.2-0.3 ms after the event,
+before the commit work reached hw_done; KWin logs "Atomic commit
+failed: EBUSY" and the frame is late. Nothing flips for CRTC-less
+planes, so complete the fake commit's flip_done before the events go
+out.
+---
+--- a/drivers/gpu/drm/msm/msm_atomic.c
++++ b/drivers/gpu/drm/msm/msm_atomic.c
+@@ -312,6 +312,19 @@
+ 
+ 	vblank_put(kms, crtc_mask);
+ 
++	/*
++	 * complete_commit() sends the page flip events, before hw_done below.
++	 * Planes and connectors that have no CRTC in this commit are tracked
++	 * by the fake commit, whose flip_done the helpers only signal in
++	 * drm_atomic_helper_commit_hw_done(). A compositor that commits again
++	 * as soon as the event arrives then gets -EBUSY from
++	 * drm_atomic_helper_setup_commit() for such a plane (seen with KWin
++	 * on a command mode DSI panel). Nothing flips for them: signal it
++	 * before the events go out.
++	 */
++	if (state->fake_commit)
++		complete_all(&state->fake_commit->flip_done);
++
+ 	lock_crtcs(kms, crtc_mask);
+ 	kms->funcs->complete_commit(kms, crtc_mask);
+ 	unlock_crtcs(kms, crtc_mask);
