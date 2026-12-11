@@ -1,0 +1,496 @@
+#!/bin/bash
+# Galaxy Tab S7+: safe package updates.
+#
+#   gts7-update                update the system: rebuild the patched packages
+#                              first, then pacman -Syu, then check the tablet
+#                              (--keep-old: update even if a rebuild fails,
+#                               keeping the old patched build; --no-test)
+#   gts7-update status         patched packages and what is waiting
+#   gts7-update build [name..] (re)build patched packages (--force: also if current)
+#   gts7-update check          is everything of ours still in place?
+#   gts7-update rollback       downgrade what the last update upgraded (--list)
+#   gts7-update setup          first time: build, enable the local repository,
+#                              keep a copy of the verified firmware
+#   gts7-update prebuild       (timer) build new versions in advance
+#   gts7-update guard          (pacman hook, before a transaction)
+#
+# How it works: the packages we patch are built as normal packages from the
+# official Arch recipes plus the patches in /usr/local/share/gts7-pkg/<name>/,
+# and kept in the local repository [gts7], which is listed ABOVE the official
+# ones in pacman.conf. pacman takes a package from the first repository that
+# has it, so a plain "pacman -Syu" or "yay" can never put the stock build back.
+# A new upstream version arrives only after it has been rebuilt here.
+#
+# The kernel, DTB and boot partition are not packages: pacman cannot reach them.
+
+B=/var/lib/gts7-pkg
+REPO=$B/repo
+CHROOT=$B/chroot
+STATE=$B/state
+LOGS=$B/log
+DB=$B/syncdb			# fresh package lists, without touching pacman's own
+SRC=/usr/local/share/gts7-pkg	# one directory per patched package: patches, info
+RECIPES=https://gitlab.archlinux.org/archlinux/packaging/packages
+ARMRECIPES=https://github.com/archlinuxarm/PKGBUILDs.git	# used where ARM differs
+OFFICIAL="core extra alarm aur"
+ALLOW=/run/gts7-update.allow	# our own pacman runs pass the guard
+FWDIR=/usr/lib/firmware
+# Wi-Fi and Bluetooth firmware that comes from linux-firmware: the copy under
+# firmware/updates/ (searched first by the kernel) keeps the verified versions.
+FIRMWARE="ath11k/QCA6390/hw2.0/amss.bin ath11k/QCA6390/hw2.0/board-2.bin
+	ath11k/QCA6390/hw2.0/m3.bin qca/htbtfw20.tlv qca/htnv20.bin"
+# programs built by hand: a library update can break them
+SELFBUILT="/usr/lib/dri/msm_drv_video.so /opt/ffmpeg-v4l2drm /usr/local/bin/hexagonrpcd
+	/usr/local/libexec/hexagonrpc /usr/bin/owly /usr/lib/owly/owlyd"
+
+export LC_ALL=C.UTF-8
+# A build must never take memory away from the desktop: 10 parallel compilers
+# once made systemd-oomd close the whole session (2026-12-11). So: 3 jobs, a
+# hard memory cap on the build, and it is stopped if memory gets tight anyway.
+JOBS=3
+LIMIT="--property=MemoryHigh=2G --property=MemoryMax=2500M --property=MemorySwapMax=1G"
+MEM_START=3500	# MB that must be available to start a build
+MEM_STOP=800	# MB: below this a running build is stopped
+
+say() { echo "gts7: $*"; }
+die() { say "$*" >&2; exit 1; }
+need_root() { [ "$(id -u)" = 0 ] || die "run it with sudo"; }
+
+notify() {	# message to the journal and to the desktop session, if any
+	logger -t gts7-update -- "$*"
+	local s uid
+	for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+		[ "$(loginctl show-session "$s" -p Type --value)" = wayland ] || continue
+		[ "$(loginctl show-session "$s" -p Class --value)" = user ] || continue
+		uid=$(loginctl show-session "$s" -p User --value)
+		runuser -u "$(id -nu "$uid")" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+			notify-send -a "System update" "Tablet update" "$*" 2>/dev/null
+		return 0
+	done
+}
+
+# --- what is installed, what exists -------------------------------------------
+bases() { local d; for d in "$SRC"/*/; do [ -f "$d/info" ] && basename "$d"; done; }
+info() { sed -n "s/^$2=//p" "$SRC/$1/info"; }
+installed_names() {	# installed packages built from this package base
+	awk -v b="$1" 'FNR==1 { if (v == b) print n; n = v = "" }
+		/^%NAME%$/ { getline n } /^%BASE%$/ { getline v }
+		END { if (v == b) print n }' /var/lib/pacman/local/*/desc
+}
+installed_ver() { pacman -Q "$1" 2>/dev/null | awk '{print $2}'; }
+repo_ver() {	# repo_ver <dbpath> <repository> <package>
+	pacman -Si --dbpath "$1" "$2/$3" 2>/dev/null | awk '/^Version/ {print $3; exit}'
+}
+upstream_ver() {	# upstream_ver <dbpath> <package>: the official version
+	local r v
+	for r in $OFFICIAL; do
+		v=$(repo_ver "$1" "$r" "$2")
+		[ -n "$v" ] && { echo "$v"; return; }
+	done
+}
+built_from() { sed -n 's/^upstream=//p' "$STATE/$1" 2>/dev/null; }
+
+pending() {	# pending <dbpath>: package bases whose official version is not built
+	local b n v
+	for b in $(bases); do
+		n=$(installed_names "$b" | head -n 1)
+		[ -n "$n" ] || continue
+		v=$(upstream_ver "$1" "$n")
+		[ -n "$v" ] && [ "$v" != "$(built_from "$b")" ] && echo "$b"
+	done
+}
+
+sync_db() {
+	mkdir -p "$DB"
+	ln -sfn /var/lib/pacman/local "$DB/local"
+	pacman -Sy --dbpath "$DB" --logfile /dev/null > /dev/null ||
+		die "cannot fetch the package lists (network?)"
+}
+
+# --- power --------------------------------------------------------------------
+on_charger() {	# the cable inputs only: the charger chip says "online" on battery too
+	local p
+	for p in /sys/class/power_supply/{ac,usb,wireless}; do
+		[ "$(cat "$p/online" 2>/dev/null)" = 1 ] && return 0
+	done
+	return 1
+}
+battery() { cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo 100; }
+
+# --- building -----------------------------------------------------------------
+mem_mb() { awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo; }
+in_chroot() { SYSTEMD_LOG_LEVEL=warning choom -n 500 -- systemd-nspawn -q --register=no --console=pipe $LIMIT -D "$CHROOT" "$@" < /dev/null; }
+
+chroot_ready() {
+	if [ ! -e "$CHROOT/etc/arch-release" ]; then
+		say "creating the build area in $CHROOT (once, about 1 GB)"
+		command -v pacstrap > /dev/null || die "install arch-install-scripts first"
+		mkdir -p "$CHROOT"
+		# without our own repository and hooks (they would run inside it)
+		mkdir -p "$B/nohooks"
+		sed -e '/^\[gts7\]$/,/^$/d' -e "s|^\[options\]\$|[options]\nHookDir = $B/nohooks|" \
+			/etc/pacman.conf > "$B/pacstrap.conf"
+		pacstrap -C "$B/pacstrap.conf" -c "$CHROOT" base base-devel git sudo > "$LOGS/chroot.log" 2>&1 || {
+			tail -n 20 "$LOGS/chroot.log"; rm -rf "$CHROOT"; die "build area failed"; }
+	fi
+	if ! in_chroot id builder > /dev/null 2>&1; then
+		in_chroot useradd -m builder
+		echo 'builder ALL=(ALL) NOPASSWD: /usr/bin/pacman' > "$CHROOT/etc/sudoers.d/builder"
+		chmod 440 "$CHROOT/etc/sudoers.d/builder"
+	fi
+	# -Wno-error: a rebuild often meets a newer compiler than the official
+	# package did, and its new warnings must not stop the build
+	mkdir -p "$CHROOT/etc/makepkg.conf.d"
+	printf '%s\n' "MAKEFLAGS=\"-j$JOBS\"" 'OPTIONS+=(!debug)' 'CFLAGS+=" -Wno-error"' 'CXXFLAGS+=" -Wno-error"' \
+		> "$CHROOT/etc/makepkg.conf.d/gts7.conf"
+	# meson and cmake call ninja, which ignores MAKEFLAGS
+	printf '#!/bin/sh\nexec /usr/bin/ninja -j%s "$@"\n' "$JOBS" > "$CHROOT/usr/local/bin/ninja"
+	chmod 755 "$CHROOT/usr/local/bin/ninja"
+	in_chroot pacman -Syu --noconfirm --needed base-devel git >> "$LOGS/chroot.log" 2>&1 || {
+		tail -n 20 "$LOGS/chroot.log"; die "cannot update the build area"; }
+}
+
+official_deps() {	# official_deps <base>: what the official ARM packages depend on
+	local p r own
+	own=" $(installed_names "$1" | tr '\n' ' ') "
+	for p in $(installed_names "$1"); do
+		for r in $OFFICIAL; do
+			pacman -Si --dbpath "$DB" "$r/$p" 2>/dev/null | sed -n 's/^Depends On *: //p'
+		done
+	done | tr -s ' ' '\n' | sort -u | while read -r p; do
+		case $p in ""|None|*.so*) continue ;; esac
+		case $own in *" ${p%%[<>=]*} "*) continue ;; esac
+		echo "$p"
+	done
+}
+
+recipe_ver() {	# recipe_ver <PKGBUILD>: [epoch:]pkgver-pkgrel
+	local e
+	e=$(sed -n 's/^epoch=//p' "$1")
+	echo "${e:+$e:}$(sed -n 's/^pkgver=//p' "$1")-$(sed -n 's/^pkgrel=//p' "$1")"
+}
+
+fetch_recipe() {	# fetch_recipe <base> <version> <dir>
+	local b=$1 v=${2} work=$3 arm=$B/alarm-recipes d
+	# Arch Linux ARM's own recipe, if it keeps one for this package
+	rm -rf "$arm"
+	git clone -q --depth 1 --filter=blob:none --sparse "$ARMRECIPES" "$arm" &&
+		git -C "$arm" sparse-checkout set --skip-checks "core/$b" "extra/$b" "alarm/$b" || return 1
+	for d in "$arm"/{core,extra,alarm}/"$b"; do
+		[ -f "$d/PKGBUILD" ] || continue
+		if [ "$(recipe_ver "$d/PKGBUILD" | sed -E 's/-([0-9]+)\.[0-9]+$/-\1/')" != "$(echo "$v" | sed -E 's/-([0-9]+)\.[0-9]+$/-\1/')" ]; then
+			echo "GTS7: the ARM recipe is at $(recipe_ver "$d/PKGBUILD"), the package at $v"
+			return 1
+		fi
+		echo "GTS7: using the Arch Linux ARM recipe"
+		cp -r "$d" "$work"
+		rm -rf "$arm"
+		return 0
+	done
+	rm -rf "$arm"
+	# otherwise Arch's recipe at the same version
+	git clone -q --depth 1 --branch "$(echo "${v//:/-}" | sed -E 's/-([0-9]+)\.[0-9]+$/-\1/')" \
+		"$RECIPES/$b.git" "$work"
+}
+
+build_one() {	# build_one <package base>; the lists in $DB must be fresh
+	local b=$1 name v work rel n log f pkgs p path want found job
+	name=$(installed_names "$b" | head -n 1)
+	[ -n "$name" ] || { say "$b: not installed, skipped"; return 0; }
+	v=$(upstream_ver "$DB" "$name")
+	[ -n "$v" ] || { say "$b: not in the official repositories"; return 1; }
+	log=$LOGS/$b-${v//:/-}.log
+	work=$CHROOT/build/$b
+	say "$b $v: building ($(info "$b" what)); log: $log"
+	rm -rf "$work"; mkdir -p "$CHROOT/build"
+	fetch_recipe "$b" "$v" "$work" > "$log" 2>&1 ||
+		{ say "$b: no recipe for $v (yet)"; grep -E "^GTS7:|fatal" "$log"; return 1; }
+	n=$(( $(sed -n 's/^n=//p' "$STATE/$b" 2>/dev/null || echo 0) + 1 ))
+	rel=$(sed -n 's/^pkgrel=//p' "$work/PKGBUILD"); rel=${rel%%.*}
+	# a pkgrel above the official one: 4 -> 4.901, 4.902, ...
+	sed -i "s/^pkgrel=.*/pkgrel=$rel.$((900 + n))/" "$work/PKGBUILD"
+	mkdir "$work/gts7-patches"
+	cp "$SRC/$b"/*.patch "$work/gts7-patches/"
+	cat > "$work/gts7-build.sh" <<'EOS'
+set -e
+cd "$(dirname "$0")"
+if ls keys/pgp/*.asc > /dev/null 2>&1; then gpg -q --import keys/pgp/*.asc; fi
+makepkg -so --ignorearch --noconfirm
+# the source tree is the directory under src/ that the first patch fits
+first=$(ls "$PWD"/gts7-patches/*.patch | head -n 1)
+tree=
+for d in src/*/; do
+	[ -L "${d%/}" ] && continue
+	if patch -d "$d" -p1 -f -s --dry-run < "$first" > /dev/null 2>&1; then tree=$d; break; fi
+done
+[ -n "$tree" ] || { echo "GTS7: no source tree takes $(basename "$first")"; exit 3; }
+for p in "$PWD"/gts7-patches/*.patch; do
+	echo "GTS7: applying $(basename "$p")"
+	patch -d "$tree" -p1 -f --no-backup-if-mismatch < "$p" || { echo "GTS7: $(basename "$p") does not apply"; exit 3; }
+done
+makepkg -sef --ignorearch --nocheck --noconfirm
+EOS
+	in_chroot chown -R builder: "/build/$b"
+	# ARM builds can need more than the (x86) recipe lists, e.g. libpisp
+	in_chroot pacman -S --needed --noconfirm --asdeps $(official_deps "$b") >> "$log" 2>&1 ||
+		{ say "$b: cannot install its dependencies"; return 1; }
+	in_chroot runuser -u builder -- bash "/build/$b/gts7-build.sh" >> "$log" 2>&1 &
+	job=$!
+	while kill -0 $job 2>/dev/null; do
+		if [ "$(mem_mb)" -lt $MEM_STOP ]; then
+			echo "GTS7: stopped, the tablet was running out of memory" >> "$log"
+			# the build's own container only, by process id
+			pkill -TERM -P $job
+			kill -TERM $job 2>/dev/null
+		fi
+		sleep 2
+	done
+	if ! wait $job; then
+		say "$b $v: BUILD FAILED"
+		grep -E "^GTS7:|error:|ERROR" "$log" | tail -n 6
+		return 1
+	fi
+	pkgs=()
+	for f in "$work"/*.pkg.tar.*; do
+		case $f in *.sig|*-debug-*) continue ;; esac
+		[ -f "$f" ] && pkgs+=("$f")
+	done
+	# every installed package of this base must have been built
+	for p in $(installed_names "$b"); do
+		found=
+		for f in "${pkgs[@]}"; do
+			[ "$(bsdtar -xOf "$f" .PKGINFO | sed -n 's/^pkgname = //p')" = "$p" ] && found=1
+		done
+		[ -n "$found" ] || { say "$b: the build has no package $p"; return 1; }
+	done
+	# did the patch reach the binary?
+	read -r path want <<< "$(info "$b" verify)"
+	found=
+	for f in "${pkgs[@]}"; do
+		bsdtar -xOf "$f" "$path" 2>/dev/null | grep -qa -- "$want" && found=1
+	done
+	[ -n "$found" ] || { say "$b: built, but $path lacks the patch ($want)"; return 1; }
+	mkdir -p "$REPO"
+	for f in "${pkgs[@]}"; do cp "$f" "$REPO/"; done
+	( cd "$REPO" && repo-add -q gts7.db.tar.gz $(for f in "${pkgs[@]}"; do basename "$f"; done) ) >> "$log" 2>&1 ||
+		{ say "$b: cannot add to the repository"; return 1; }
+	chmod 755 "$B" "$REPO"; chmod 644 "$REPO"/*
+	printf 'upstream=%s\nn=%s\ndate=%s\n' "$v" "$n" "$(date '+%F %T')" > "$STATE/$b"
+	# keep the last two builds of each package (rollback)
+	for p in $(for f in "${pkgs[@]}"; do bsdtar -xOf "$f" .PKGINFO | sed -n 's/^pkgname = //p'; done); do
+		ls -t "$REPO/$p"-[0-9]*.pkg.tar.* 2>/dev/null | tail -n +3 | xargs -r rm -f
+	done
+	rm -rf "$work"
+	say "$b $v: done"
+}
+
+build() {	# build [--force] [base..]: prints the failed ones into $FAILED
+	local force= list b
+	[ "$1" = --force ] && { force=1; shift; }
+	mkdir -p "$STATE" "$LOGS" "$REPO"
+	exec 9> "$B/lock"
+	flock -n 9 || die "another build is running"
+	if [ $# -gt 0 ]; then list="$*"
+	elif [ -n "$force" ]; then list=$(bases)
+	else list=$(pending "$DB"); fi
+	FAILED=
+	if [ -n "$list" ] && [ "$(mem_mb)" -lt $MEM_START ]; then
+		say "only $(mem_mb) MB of memory free, a build needs $MEM_START: close some apps first"
+		FAILED=" $(echo $list)"
+	elif [ -n "$list" ]; then
+		chroot_ready
+		for b in $list; do build_one "$b" || FAILED="$FAILED $b"; done
+	fi
+	exec 9>&-
+}
+
+# --- local repository and firmware --------------------------------------------
+repo_enabled() { [ "$(awk '/^\[/ && $0 != "[options]" {print; exit}' /etc/pacman.conf)" = "[gts7]" ]; }
+
+enable_repo() {
+	repo_enabled && return
+	[ -e "$REPO/gts7.db" ] || die "the local repository is empty"
+	cp -a /etc/pacman.conf /etc/pacman.conf.before-gts7
+	sed -i '0,/^\[core\]/s||# Galaxy Tab S7+: patched packages (gts7-update). Keep ABOVE the others.\n[gts7]\nSigLevel = Optional TrustAll\nServer = file:///var/lib/gts7-pkg/repo\n\n[core]|' /etc/pacman.conf
+	repo_enabled || die "could not add [gts7] to /etc/pacman.conf"
+	say "local repository [gts7] added to /etc/pacman.conf"
+}
+
+sync_local() {	# only [gts7]: refreshing the others without upgrading is unsafe
+	printf '[options]\nArchitecture = aarch64\n[gts7]\nSigLevel = Optional TrustAll\nServer = file://%s\n' \
+		"$REPO" > "$B/local-only.conf"
+	pacman --config "$B/local-only.conf" -Sy > /dev/null
+}
+
+pin_firmware() {
+	local f
+	for f in $FIRMWARE; do
+		[ -e "$FWDIR/updates/$f" ] || [ ! -e "$FWDIR/$f" ] ||
+			{ install -Dm644 "$FWDIR/$f" "$FWDIR/updates/$f" && say "firmware kept: $f"; }
+	done
+}
+
+# --- checks -------------------------------------------------------------------
+check() {
+	local bad=() b p have f
+	repo_enabled || bad+=("[gts7] is not the first repository in /etc/pacman.conf")
+	for b in $(bases); do
+		for p in $(installed_names "$b"); do
+			have=$(installed_ver "$p")
+			if ! ls "$REPO/$p-$have"-*.pkg.tar.* > /dev/null 2>&1; then
+				bad+=("$p $have is not the patched build ($(info "$b" what))")
+			elif pacman -Qkk "$p" 2>&1 | grep -q "checksum mismatch"; then
+				bad+=("$p: files were changed after installing")
+			fi
+		done
+	done
+	for f in $FIRMWARE; do
+		[ -e "$FWDIR/updates/$f" ] || bad+=("kept firmware missing: $f")
+	done
+	[ -s "/usr/lib/modules/$(uname -r)/modules.dep" ] || bad+=("modules of the running kernel are gone")
+	for f in $(find $SELFBUILT -type f 2>/dev/null); do
+		[ "$(head -c 4 "$f" | tail -c 3)" = ELF ] || continue
+		LD_LIBRARY_PATH=/opt/ffmpeg-v4l2drm/lib ldd "$f" 2>/dev/null | grep -q "not found" &&
+			bad+=("$f misses a library: $(LD_LIBRARY_PATH=/opt/ffmpeg-v4l2drm/lib ldd "$f" | awk '/not found/ {print $1}' | tr '\n' ' ')")
+	done
+	if [ ${#bad[@]} = 0 ]; then
+		say "tablet check OK (patched packages, firmware, kernel modules, own programs)"
+		return 0
+	fi
+	for f in "${bad[@]}"; do say "PROBLEM: $f"; done
+	notify "${#bad[@]} problem(s) after a package change: ${bad[0]}"
+	return 1
+}
+
+status() {
+	local b p v
+	[ -e "$DB/local" ] && [ "$(id -u)" = 0 ] && sync_db
+	repo_enabled && say "local repository: enabled" || say "local repository: NOT enabled (gts7-update setup)"
+	for b in $(bases); do
+		p=$(installed_names "$b" | head -n 1)
+		[ -n "$p" ] || continue
+		v=$(upstream_ver "$([ -e "$DB/local" ] && echo "$DB" || echo /var/lib/pacman)" "$p")
+		printf '  %-13s installed %-12s built from %-10s official %-10s %s\n' "$b" "$(installed_ver "$p")" \
+			"$(built_from "$b")" "$v" "$(info "$b" what)"
+	done
+}
+
+# --- pacman hook --------------------------------------------------------------
+guard() {
+	local b p v
+	if ! { [ -e $ALLOW ] && [ -d "/proc/$(cat $ALLOW)" ]; }; then
+		for b in $(bases); do
+			p=$(installed_names "$b" | head -n 1)
+			[ -n "$p" ] || continue
+			v=$(upstream_ver /var/lib/pacman "$p")
+			if [ -n "$v" ] && [ -n "$(built_from "$b")" ] && [ "$(vercmp "$v" "$(built_from "$b")")" -gt 0 ]; then
+				say "$b $v is out, its patched build is not ready yet."
+				say "Nothing was changed. Run: sudo gts7-update"
+				exit 1
+			fi
+		done
+	fi
+	if ! on_charger && [ "$(battery)" -lt 25 ]; then
+		say "battery at $(battery) % and no charger: plug it in first. Nothing was changed."
+		exit 1
+	fi
+	# no standby while pacman works (released when pacman removes its lock)
+	systemd-run -q --collect --unit=gts7-pacman-inhibit \
+		systemd-inhibit --what=sleep:handle-lid-switch --who=gts7-update --why="packages are being changed" \
+		sh -c 'i=0; while [ -e /var/lib/pacman/db.lck ] && [ $i -lt 3600 ]; do sleep 2; i=$((i+1)); done' \
+		2>/dev/null
+	exit 0
+}
+
+# --- update, rollback ---------------------------------------------------------
+update() {
+	local keep= test=1 a
+	for a in "$@"; do
+		case $a in --keep-old) keep=1 ;; --no-test) test= ;; *) die "unknown option $a" ;; esac
+	done
+	need_root
+	on_charger || [ "$(battery)" -ge 40 ] || die "battery at $(battery) %: plug in the charger first"
+	[ "$(df --output=avail -k / | tail -n 1)" -gt 5000000 ] || die "less than 5 GB free"
+	repo_enabled || die "first run: sudo gts7-update setup"
+	pin_firmware
+	sync_db
+	build
+	if [ -n "$FAILED" ]; then
+		notify "could not rebuild:$FAILED"
+		[ -n "$keep" ] || die "rebuild failed for:$FAILED. Nothing was updated.
+       Log in $LOGS. To update the rest and keep the old patched build: sudo gts7-update --keep-old"
+	fi
+	echo $$ > $ALLOW; trap 'rm -f $ALLOW' EXIT
+	systemd-inhibit --what=sleep:handle-lid-switch --who=gts7-update --why="system update" pacman -Syu $([ -t 0 ] || echo --noconfirm) ||
+		die "pacman did not finish; see above (nothing of ours is removed by a failed update)"
+	rm -f $ALLOW
+	check
+	if [ -n "$test" ] && command -v gts7-selftest > /dev/null; then
+		say "testing the hardware (about a minute)"
+		gts7-selftest | grep -E "^(FAIL|WARN|===)" || true
+	fi
+	say "done. Reboot when it suits you. If something broke: sudo gts7-update rollback"
+}
+
+last_upgrade() {	# "name old new" of the last transaction that upgraded
+	awk '/\[ALPM\] transaction started/ { n = 0 }
+		/\[ALPM\] upgraded / { l[++n] = $4 " " $5 " " $7 }
+		/\[ALPM\] transaction completed/ { if (n) { m = n; for (i = 1; i <= n; i++) r[i] = l[i] } }
+		END { for (i = 1; i <= m; i++) print r[i] }' /var/log/pacman.log | tr -d '()'
+}
+
+rollback() {
+	local name old new f files=() missing=
+	need_root
+	while read -r name old new; do
+		[ -n "$name" ] || continue
+		f=$(ls "/var/cache/pacman/pkg/$name-$old"-{aarch64,any}.pkg.tar.{xz,zst} \
+			"$REPO/$name-$old"-{aarch64,any}.pkg.tar.{xz,zst} 2>/dev/null | head -n 1)
+		if [ -n "$f" ]; then files+=("$f"); say "$name: $new -> $old"
+		else missing="$missing $name-$old"; fi
+	done <<< "$(last_upgrade)"
+	[ -n "$missing" ] && say "no copy kept of:$missing"
+	[ ${#files[@]} -gt 0 ] || die "nothing to roll back"
+	[ "$1" = --list ] && return 0
+	echo $$ > $ALLOW; trap 'rm -f $ALLOW' EXIT
+	pacman -U $([ -t 0 ] || echo --noconfirm) "${files[@]}"
+}
+
+case ${1:-} in
+"") update ;;
+--*) update "$@" ;;
+status) status ;;
+check)
+	# the pacman hook says nothing on a system where setup has not run yet
+	[ "${2:-}" = --hook ] && ! repo_enabled && exit 0
+	check ;;
+guard) guard ;;
+build) need_root; shift; sync_db; build "$@"; [ -z "$FAILED" ] || die "failed:$FAILED" ;;
+rollback) shift; rollback "$@" ;;
+setup)
+	need_root
+	command -v pacstrap > /dev/null || die "first: pacman -S arch-install-scripts"
+	sync_db; build
+	[ -z "$FAILED" ] || die "build failed:$FAILED (repository not enabled)"
+	pin_firmware
+	enable_repo
+	sync_local
+	names=$(for b in $(bases); do installed_names "$b"; done)
+	say "installing the patched builds: $(echo $names)"
+	pacman -S $([ -t 0 ] || echo --noconfirm) $names || die "not installed"
+	say "ready. From now on update with: sudo gts7-update"
+	;;
+prebuild)
+	need_root; repo_enabled || exit 0
+	# in the background: the small cores and one big one, so it stays cool
+	LIMIT="$LIMIT --property=AllowedCPUs=0-4 --property=CPUWeight=20"
+	sync_db
+	todo=$(pending "$DB" | tr '\n' ' ')
+	[ -n "$todo" ] || exit 0
+	[ "$(mem_mb)" -ge $MEM_START ] || exit 0	# busy tablet: next time
+	build
+	if [ -n "$FAILED" ]; then notify "new version of$FAILED, but the patched build failed. Updates wait."
+	else notify "patched builds ready for a new version of: $todo. Update with: sudo gts7-update"; fi
+	;;
+*) die "unknown command $1 (status, build, check, rollback, setup)" ;;
+esac

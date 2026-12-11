@@ -1,0 +1,15 @@
+# Galaxy Tab S7+: rebuild the patched packages ahead of an update, so that
+# updating does not have to wait for the build. Only on the charger.
+[Unit]
+Description=Galaxy Tab S7+: build new versions of the patched packages
+ConditionACPower=true
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gts7-update prebuild
+Nice=10
+CPUWeight=20
+IOWeight=20
+TimeoutStartSec=2h

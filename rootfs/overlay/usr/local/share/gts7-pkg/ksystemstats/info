@@ -1,0 +1,2 @@
+what=GPU usage in System Monitor
+verify=usr/lib/qt6/plugins/ksystemstats/ksystemstats_plugin_gpu.so drm-engine-gpu

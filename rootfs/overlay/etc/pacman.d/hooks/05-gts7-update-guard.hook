@@ -1,0 +1,12 @@
+# Galaxy Tab S7+: no upgrade while a patched package waits for its rebuild or
+# the battery is nearly empty; no standby while packages are changed.
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = *
+
+[Action]
+Description = Galaxy Tab S7+: checking that it is safe to update...
+When = PreTransaction
+Exec = /usr/local/sbin/gts7-update guard
+AbortOnFail

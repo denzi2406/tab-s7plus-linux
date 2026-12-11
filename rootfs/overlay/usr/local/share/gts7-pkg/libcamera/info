@@ -1,0 +1,2 @@
+what=camera: sensor support, exposure and white balance
+verify=usr/lib/libcamera/ipa/ipa_soft_simple.so s5k3m5

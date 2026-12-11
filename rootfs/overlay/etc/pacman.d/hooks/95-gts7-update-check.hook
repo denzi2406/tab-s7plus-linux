@@ -1,0 +1,13 @@
+# Galaxy Tab S7+: are the patched packages, firmware, kernel modules and our
+# own programs still intact? (/usr/local/sbin/gts7-update)
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Galaxy Tab S7+: checking the tablet's modifications...
+When = PostTransaction
+Exec = /usr/local/sbin/gts7-update check --hook

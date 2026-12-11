@@ -1,0 +1,2 @@
+what=sensors: auto-rotation and auto-brightness
+verify=usr/lib/libssc.so.2 LIBSSC_LIGHT_DATA_TYPE

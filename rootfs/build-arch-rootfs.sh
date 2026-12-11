@@ -243,6 +243,10 @@ EOF
 tar -C "$OVERLAY" --exclude=./README.md --owner=0 --group=0 --numeric-owner \
     --mode=go-w -cf - . | tar -C "$ROOT" --no-overwrite-dir -xpf -
 [ -f "$ROOT/etc/sudoers.d/10-wheel" ] && chmod 440 "$ROOT/etc/sudoers.d/10-wheel"
+# Patches for the locally built packages (gts7-update).
+for b in libssc libcamera ksystemstats; do
+    install -m 644 "$REPO/userspace/patches/$b"-*.patch "$ROOT/usr/local/share/gts7-pkg/$b/"
+done
 # Two small watchdog helpers of the overlay, from source (static, aarch64).
 "$CC" -O2 -static -o "$ROOT/usr/local/sbin/gts7-iowatch" "$REPO/rootfs/src/gts7-iowatch.c"
 "$CC" -O2 -static -o "$ROOT/usr/local/bin/gts7-stallcatch" "$REPO/rootfs/src/gts7-stallcatch.c"

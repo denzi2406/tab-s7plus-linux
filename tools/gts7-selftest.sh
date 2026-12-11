@@ -45,8 +45,8 @@ swapon --show=NAME --noheadings | grep -q zram && r PASS zram "$(swapon --show=S
 r PASS memory "$(free -m | awk '/Mem/ {print $2 " MB total, " $7 " MB available"}')"
 [ "$(timedatectl show -p NTPSynchronized --value)" = yes ] && r PASS clock "NTP synchronized, RTC offset saved: $([ -s /var/lib/gts7-rtc-offset ] && echo yes || echo no)" ||
 	r WARN clock "not NTP-synchronized (offline?)"
-g=$(gts7-local-guard status 2>/dev/null | grep -c "patched files in place")
-[ "$g" = 3 ] && r PASS local-builds "camera/sensor/GPU patches in place" || r WARN local-builds "$g of 3 patched builds in place (gts7-local-guard status)"
+g=$(gts7-update check 2>/dev/null) && r PASS local-builds "patched packages, firmware and own programs in place" ||
+	r WARN local-builds "$(echo "$g" | sed -n 's/^gts7: PROBLEM: //p' | head -n 1) (gts7-update check)"
 
 # --- display and GPU ------------------------------------------------------
 mode=$(as_user kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -oE "[0-9]+x[0-9]+@[0-9.]+!?\*" | head -1 | tr -d '!*')

@@ -184,12 +184,37 @@ for two small watchdog helpers in `rootfs/src`).
 
 ## Userspace patches
 
-`userspace/patches/` has fixes for Arch packages. They are built on the
-tablet and installed over the package files. `gts7-local-guard` (overlay;
-pacman hooks) keeps a copy and puts it back after a pacman update of the
-same version. When the version changes, it keeps Arch's files and tells you
-(desktop notification, `gts7-local-guard status`) to rebuild. After
-installing a rebuilt library, run `gts7-local-guard save`.
+`userspace/patches/` has fixes for Arch packages. libssc, libcamera and
+ksystemstats are built **on the tablet** as normal packages (official Arch
+recipe plus the patches) into a local repository, `[gts7]`, which pacman
+prefers over the official ones. A plain `pacman -Syu` therefore never puts the
+stock build back. Set it up once, after the desktop packages are installed:
+
+```sh
+sudo pacman -S --needed arch-install-scripts git
+sudo gts7-update setup     # build, enable [gts7], install the patched builds
+```
+
+The first build takes about half an hour and the build area about 4 GB. Builds
+are limited to three jobs and 2.5 GB of memory, and need 3.5 GB free to start:
+without these limits the compilers can fill the 8 GB and the desktop gets
+closed.
+
+From then on, update with `sudo gts7-update`. It rebuilds the patched packages
+first when a new version is out, updates the system, and checks the tablet.
+
+| Command | What it does |
+|---|---|
+| `gts7-update status` | patched packages: installed, built from, official version |
+| `gts7-update check` | patched packages, kept firmware, kernel modules and own programs still intact? |
+| `gts7-update rollback` | downgrade what the last update upgraded |
+| `gts7-update build --force` | rebuild all patched packages |
+
+Pacman hooks stop an upgrade while a rebuild is missing or the battery is
+nearly empty, and a daily timer builds new versions ahead of time while the
+tablet is on the charger. The Wi-Fi and Bluetooth firmware that comes from
+`linux-firmware` is copied to `/usr/lib/firmware/updates/`, so a firmware
+update cannot change it under the running kernel.
 
 | Patches | Package | Without them |
 |---|---|---|
@@ -199,9 +224,8 @@ installing a rebuilt library, run `gts7-local-guard save`.
 | `ksystemstats-6.8.3-0001-adreno-gpu.patch` | ksystemstats 6.8.3 (only `ksystemstats_plugin_gpu.so`) | no GPU usage in System Monitor |
 | `ffmpeg-9.1-libreelec-0001-v4l2-drmprime.patch`, `ffmpeg-9.1-0002-v4l2-default-timebase.patch` | a separate FFmpeg 9.1 in `/opt/ffmpeg-v4l2drm`, used only by Firefox (`/usr/local/bin/firefox`) | Firefox decodes H.264/HEVC through VA-API instead (vaapi-msm), or in software |
 
-Build each one like its Arch package: same version, same meson/cmake
-options, with the patches on top. For libssc, libcamera and ksystemstats,
-`pkgctl repo clone` or the Arch Linux ARM PKGBUILDs give the exact options.
+hexagonrpc and FFmpeg are not packages: build them like their Arch
+counterparts, with the patches on top.
 
 ## VA-API driver
 

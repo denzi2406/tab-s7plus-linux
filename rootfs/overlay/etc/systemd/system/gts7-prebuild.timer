@@ -1,0 +1,10 @@
+[Unit]
+Description=Galaxy Tab S7+: look for new versions of the patched packages
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

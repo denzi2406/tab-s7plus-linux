@@ -24,7 +24,7 @@ groups:
 | Desktop | `sddm.conf.d/10-gts7.conf` (Wayland greeter with on-screen keyboard), `/usr/local/bin/firefox` (Firefox with the V4L2 FFmpeg, if installed), `plasma-kwin_wayland.service.d/50-gts7-bigcores.conf` (compositor on the big CPU cores: faster response) |
 | GPS | `gts7-nmea-hub`, `gts7-gnss-run`, `gts7-gnss.service`, geoclue and gpsd configuration ([tools/gnss](../tools/gnss/README.md)) |
 | Watchdogs, debugging | `90-gts7-watchdog.conf` (31 s hardware watchdog), `gts7-hangwatch`, `gts7-iowatch`, `gts7-stallcatch`, `gts7-selftest`, `gts7-ssrtest` (ADSP crash recovery test), `gts7-noidle`, `gts7-netwatch`, `gts7-kexec-diag` |
-| Updates | `gts7-local-guard` + pacman hooks (keeps the patched libssc/libcamera/ksystemstats builds) |
+| Updates | `gts7-update` + pacman hooks and `gts7-prebuild.timer` (patched libssc/libcamera/ksystemstats as local packages, kept firmware, rollback), `usr/local/share/gts7-pkg/` (what to patch) |
 
 The desktop user that the scripts notify comes from `/etc/gts7.conf`
 (`GTS7_USER=`, set by the build script) via `/usr/local/lib/gts7-user.sh`.
