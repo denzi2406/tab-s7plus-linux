@@ -62,6 +62,15 @@ set_im() {	# set_im <desktop file or "">
 	[ "$(kreadconfig6 --file kwinrc --group Wayland --key InputMethod)" = "$1" ] && return
 	kwriteconfig6 --file kwinrc --group Wayland --key InputMethod --notify "$1"
 	echo "on-screen keyboard: ${1:+on}${1:-off}"
+	# KWin stops the keyboard with SIGTERM and then blocks its main thread
+	# until it exits (up to 30 s). plasma-keyboard can hang on that SIGTERM
+	# (it waits for KWin), which froze the desktop for 30 s after unlocking.
+	# KWin no longer watches the process at this point, so kill it.
+	if [ -z "$1" ]; then
+		sleep 1
+		pkill -KILL -u "$(id -u)" -x plasma-keyboard && echo "plasma-keyboard did not exit, killed"
+	fi
+	return 0
 }
 
 locked() {
