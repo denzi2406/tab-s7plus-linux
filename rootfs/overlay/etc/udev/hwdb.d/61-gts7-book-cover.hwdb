@@ -1,0 +1,10 @@
+# Galaxy Tab S7+ Book Cover Keyboard (EF-DT970/DT730): two Fn keys send codes
+# that Qt has no key for, so KDE cannot bind them. Scancode = row * 32 + col
+# of the cover's key matrix (samsung-pogo-kbd, MSC_SCAN).
+#   Fn+F2     (Android: recent apps)  APPSELECT    -> SCALE  (XF86LaunchA,
+#             "Launch (A)", bound to the KWin overview)
+#   Fn+Search (Android: settings)     CONTROLPANEL -> CONFIG (XF86Tools,
+#             "Tools", opens System Settings by default)
+evdev:name:Book Cover Keyboard*:*
+ KEYBOARD_KEY_50=scale
+ KEYBOARD_KEY_b1=config
