@@ -1,0 +1,448 @@
+libssc: do not spin or wait forever when a sensor never reports
+
+Opening a sensor only completes on the first report from the DSP. On
+2026-12-13 the SLPI accepted the accelerometer request right after boot and
+never sent one: iio-sensor-proxy hung in ssc_sensor_accelerometer_open_sync()
+for the whole uptime, at 100 % of a CPU core because the sync wait polls.
+
+- block in the sync wait instead of polling
+- no report within 3 s: disable and enable again, after 3 tries return an error
+- drop the report handler when the enable request fails (it kept a freed task)
+- pass errors on from the sensor classes; iio-sensor-proxy prints
+  error->message and would crash on the missing error
+
+diff --git a/src/libssc-common.c b/src/libssc-common.c
+index 3648f47..ab9cd96 100644
+--- a/src/libssc-common.c
++++ b/src/libssc-common.c
+@@ -53,7 +53,8 @@ ssc_common_wait_sync_context (SyncContext *ctx) {
+ 	g_mutex_lock (&ctx->mutex);
+ 	while (!ctx->finished) {
+ 		g_mutex_unlock (&ctx->mutex);
+-		g_main_context_iteration (g_main_context_default (), FALSE);
++		/* block until there is something to do, polling burns a whole CPU core */
++		g_main_context_iteration (g_main_context_default (), TRUE);
+ 		g_mutex_lock (&ctx->mutex);
+ 	}
+ 	g_mutex_unlock (&ctx->mutex);
+diff --git a/src/libssc-sensor-accelerometer.c b/src/libssc-sensor-accelerometer.c
+index a4102ea..a955d35 100644
+--- a/src/libssc-sensor-accelerometer.c
++++ b/src/libssc-sensor-accelerometer.c
+@@ -116,7 +116,7 @@ accelerometer_close_ready (SSCSensor *sensor, GAsyncResult *result, gpointer use
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_accelerometer_parent_class)->close_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+@@ -180,7 +180,7 @@ accelerometer_open_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_accelerometer_parent_class)->open_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+diff --git a/src/libssc-sensor-compass.c b/src/libssc-sensor-compass.c
+index 332d8ca..4c6a9fe 100644
+--- a/src/libssc-sensor-compass.c
++++ b/src/libssc-sensor-compass.c
+@@ -143,7 +143,7 @@ compass_close_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_data
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_compass_parent_class)->close_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+@@ -207,7 +207,7 @@ compass_open_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_data)
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_compass_parent_class)->open_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+diff --git a/src/libssc-sensor-gyroscope.c b/src/libssc-sensor-gyroscope.c
+index 1b45d32..5b437e8 100644
+--- a/src/libssc-sensor-gyroscope.c
++++ b/src/libssc-sensor-gyroscope.c
+@@ -111,7 +111,7 @@ gyroscope_close_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_da
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_gyroscope_parent_class)->close_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+@@ -175,7 +175,7 @@ gyroscope_open_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_dat
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_gyroscope_parent_class)->open_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+diff --git a/src/libssc-sensor-light.c b/src/libssc-sensor-light.c
+index a5c92ac..b0a69e9 100644
+--- a/src/libssc-sensor-light.c
++++ b/src/libssc-sensor-light.c
+@@ -106,7 +106,7 @@ light_close_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_data)
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_light_parent_class)->close_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+@@ -172,7 +172,7 @@ light_open_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_data)
+ 
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_light_parent_class)->open_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+diff --git a/src/libssc-sensor-magnetometer.c b/src/libssc-sensor-magnetometer.c
+index 4517f08..118b022 100644
+--- a/src/libssc-sensor-magnetometer.c
++++ b/src/libssc-sensor-magnetometer.c
+@@ -111,7 +111,7 @@ magnetometer_close_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_magnetometer_parent_class)->close_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+@@ -175,7 +175,7 @@ magnetometer_open_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_magnetometer_parent_class)->open_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+diff --git a/src/libssc-sensor-proximity.c b/src/libssc-sensor-proximity.c
+index fc46408..63c82f5 100644
+--- a/src/libssc-sensor-proximity.c
++++ b/src/libssc-sensor-proximity.c
+@@ -157,7 +157,7 @@ proximity_close_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_da
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_proximity_parent_class)->close_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+@@ -220,7 +220,7 @@ proximity_open_ready (SSCSensor *sensor, GAsyncResult *result, gpointer user_dat
+ 	g_autoptr (GError) error = NULL;
+ 
+ 	if (!SSC_SENSOR_CLASS (ssc_sensor_proximity_parent_class)->open_finish (sensor, result, &error)) {
+-		g_task_return_boolean (task, FALSE);
++		g_task_return_error (task, g_steal_pointer (&error));
+ 		g_object_unref (task);
+ 		return;
+ 	}
+diff --git a/src/libssc-sensor.c b/src/libssc-sensor.c
+index b1cd451..5c34d56 100644
+--- a/src/libssc-sensor.c
++++ b/src/libssc-sensor.c
+@@ -23,6 +23,8 @@
+ #include "libssc-sensor.h"
+ 
+ #define MAX_RETRIES 100
++#define OPEN_REPLY_TIMEOUT_S 3
++#define OPEN_MAX_TRIES 3
+ 
+ enum {
+ 	PROP_NAME = 1,
+@@ -61,6 +63,11 @@ typedef struct _SSCSensorPrivate {
+ 	gboolean attr_populated;
+ 	gboolean service_available;
+ 	guint service_retries;
++
++	/* Pending enable request, until the sensor sends its first report */
++	ReportReceivedContext *open_ctx;
++	guint open_timeout_id;
++	guint open_tries;
+ } SSCSensorPrivate;
+ 
+ static void async_initable_iface_init (GAsyncInitableIface *iface);
+@@ -162,17 +169,118 @@ sensor_open_finish (SSCSensor *self, GAsyncResult *result, GError **error)
+ 	return g_task_propagate_boolean (G_TASK (result), error);
+ }
+ 
++/* Forget the pending enable request, returns its task (or NULL) */
++static GTask *
++open_pending_take (SSCSensor *self)
++{
++	SSCSensorPrivate *priv = ssc_sensor_get_instance_private (self);
++	GTask *task = NULL;
++
++	if (priv->open_timeout_id) {
++		g_source_remove (priv->open_timeout_id);
++		priv->open_timeout_id = 0;
++	}
++
++	if (!priv->open_ctx)
++		return NULL;
++
++	if (priv->report_id) {
++		g_signal_handler_disconnect (priv->client, priv->report_id);
++		priv->report_id = 0;
++	}
++
++	task = priv->open_ctx->task;
++	g_slice_free (ReportReceivedContext, priv->open_ctx);
++	priv->open_ctx = NULL;
++
++	return task;
++}
++
+ static void
+-sensor_open_ready (SSCClient *self, GAsyncResult *result, gpointer user_data)
++sensor_open_retry_ready (SSCClient *client, GAsyncResult *result, gpointer user_data)
+ {
+-	GTask *task = G_TASK (user_data);
++	g_autoptr (GError) error = NULL;
++
++	/* Not fatal, the reply timeout decides */
++	if (!ssc_client_send_finish (client, result, &error))
++		g_debug ("Sensor enable retry failed: %s", error->message);
++}
++
++static void
++send_enable (SSCSensor *self, GAsyncReadyCallback callback, gpointer user_data)
++{
++	SSCSensorPrivate *priv = ssc_sensor_get_instance_private (self);
++	SscEnableConfigRequest msg;
++	g_autoptr (GArray) buf = NULL;
++	guint32 msg_id = SSC_MSG_REQUEST_ENABLE_REPORT_ON_CHANGE;
++
++	/*
++	 * Sensors which support continuous streaming need a sample rate,
++	 * on-change sensors do not have a message payload
++	 */
++	if (priv->stream_type == SSC_STREAM_TYPE_CONTINUOUS) {
++		ssc_enable_config_request__init (&msg);
++		msg.sample_rate = priv->sample_rate;
++		buf = g_array_new (FALSE, FALSE, 1);
++		g_array_set_size (buf, ssc_enable_config_request__get_packed_size (&msg));
++		ssc_enable_config_request__pack (&msg, (unsigned char*) buf->data);
++		msg_id = SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS;
++	}
++
++	ssc_client_send (priv->client, priv->uid_high, priv->uid_low, msg_id, buf, NULL, callback, user_data);
++}
++
++/*
++ * The DSP can accept an enable request and then never send a report for it
++ * (Galaxy Tab S7+, 2026-12-13, sensor claimed right after boot). Ask again,
++ * then give up with an error instead of waiting forever.
++ */
++static gboolean
++sensor_open_timeout (gpointer user_data)
++{
++	SSCSensor *self = SSC_SENSOR (user_data);
++	SSCSensorPrivate *priv = ssc_sensor_get_instance_private (self);
++	GTask *task = NULL;
++
++	if (priv->open_tries < OPEN_MAX_TRIES) {
++		priv->open_tries++;
++		g_warning ("No report from '%s' sensor after enabling it, trying again (%u/%u)",
++			   priv->data_type, priv->open_tries, OPEN_MAX_TRIES);
++		ssc_client_send (priv->client, priv->uid_high, priv->uid_low,
++				 SSC_MSG_REQUEST_DISABLE_REPORT, NULL, NULL,
++				 (GAsyncReadyCallback)sensor_open_retry_ready, NULL);
++		send_enable (self, (GAsyncReadyCallback)sensor_open_retry_ready, NULL);
++		return G_SOURCE_CONTINUE;
++	}
++
++	priv->open_timeout_id = 0;
++	task = open_pending_take (self);
++	if (task) {
++		g_task_return_new_error (task, ssc_sensor_error_quark (), SSC_SENSOR_ERROR_UNAVAILABLE,
++					 "No report from '%s' sensor after enabling it", priv->data_type);
++		g_object_unref (task);
++	}
++
++	return G_SOURCE_REMOVE;
++}
++
++static void
++sensor_open_ready (SSCClient *client, GAsyncResult *result, gpointer user_data)
++{
++	/* own reference: a report may complete the pending task before this runs */
++	g_autoptr (SSCSensor) self = SSC_SENSOR (user_data);
++	GTask *task = NULL;
+ 	GError *error = NULL;
+ 
+-	if (!ssc_client_send_finish (self, result, &error)) {
+-		/* the task owns the error once returned and frees it with itself */
++	if (!ssc_client_send_finish (client, result, &error)) {
+ 		g_debug ("Sensor enable request failed: %s", error->message);
++		task = open_pending_take (self);
++		if (!task) {
++			g_error_free (error);
++			return;
++		}
+ 		g_task_return_error (task, error);
+-		g_clear_object (&task);
++		g_object_unref (task);
+ 		return;
+ 	}
+ 
+@@ -184,19 +292,20 @@ sensor_open (SSCSensor *self, GCancellable *cancellable, GAsyncReadyCallback cal
+ {
+ 	SSCSensorPrivate *priv = NULL;
+ 	GTask *task = NULL;
+-	SscEnableConfigRequest msg;
+-	g_autoptr (GArray) buf = NULL;
+-	ReportReceivedContext *ctx;
+-	guint32 msg_id;
+-	GError *error = NULL;
+ 
+ 	priv = ssc_sensor_get_instance_private (self);
+ 	task = g_task_new (self, cancellable, callback, user_data);
+ 
+ 	if (!priv->available) {
+-		g_set_error (&error, ssc_sensor_error_quark(), SSC_SENSOR_ERROR_UNAVAILABLE,
+-			     "Cannot open sensor, unavailable");
+-		g_task_return_error (task, error);
++		g_task_return_new_error (task, ssc_sensor_error_quark(), SSC_SENSOR_ERROR_UNAVAILABLE,
++					 "Cannot open sensor, unavailable");
++		g_object_unref (task);
++		return;
++	}
++
++	if (priv->open_ctx) {
++		g_task_return_new_error (task, ssc_sensor_error_quark(), SSC_SENSOR_ERROR_UNAVAILABLE,
++					 "Sensor is already being opened");
+ 		g_object_unref (task);
+ 		return;
+ 	}
+@@ -212,54 +321,27 @@ sensor_open (SSCSensor *self, GCancellable *cancellable, GAsyncReadyCallback cal
+ 		priv->sample_rate = g_ascii_strtod (g_getenv ("LIBSSC_FORCE_RATE"), NULL);
+ 	}
+ 
+-	/*
+-	 * Sensors which support continuous streaming need a sample rate,
+-	 * on-change sensors do not have a message payload
+-	 */
+-	if (priv->stream_type == SSC_STREAM_TYPE_CONTINUOUS) {
+-		ssc_enable_config_request__init (&msg);
+-
+-		if (priv->sample_rate <= 0.0) {
+-			g_set_error (&error, ssc_sensor_error_quark(), SSC_SENSOR_ERROR_SAMPLE_RATE_UNAVAILABLE,
+-				     "Sensor sample rate is unavailable");
+-			g_task_return_error (task, error);
+-			g_object_unref (task);
+-			return;
+-		}
+-
+-		msg.sample_rate = priv->sample_rate;
+-		buf = g_array_new (FALSE, FALSE, 1);
+-		g_array_set_size (buf, ssc_enable_config_request__get_packed_size (&msg));
+-		ssc_enable_config_request__pack (&msg, (unsigned char*) buf->data);
+-
+-		msg_id = SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS;
+-	/*
+-	 * Sensors which support on-change do not need any configuration,
+-	 * only a different message ID to enable them.
+-	 */
+-	} else if (priv->stream_type == SSC_STREAM_TYPE_ON_CHANGE) {
+-		msg_id = SSC_MSG_REQUEST_ENABLE_REPORT_ON_CHANGE;
+-	} else
+-		g_assert_not_reached ();
++	if (priv->stream_type == SSC_STREAM_TYPE_CONTINUOUS && priv->sample_rate <= 0.0) {
++		g_task_return_new_error (task, ssc_sensor_error_quark(), SSC_SENSOR_ERROR_SAMPLE_RATE_UNAVAILABLE,
++					 "Sensor sample rate is unavailable");
++		g_object_unref (task);
++		return;
++	}
+ 
+-	ctx = g_slice_new (ReportReceivedContext);
+-	ctx->task = task;
+-	ctx->sensor = self;
++	priv->open_ctx = g_slice_new (ReportReceivedContext);
++	priv->open_ctx->task = task;
++	priv->open_ctx->sensor = self;
++	priv->open_tries = 1;
+ 
+ 	/* Start listening for report signals */
+ 	priv->report_id = g_signal_connect (priv->client,
+ 			"report",
+ 			G_CALLBACK (report_received),
+-			ctx);
++			priv->open_ctx);
+ 
+-	ssc_client_send (priv->client,
+-			 priv->uid_high,
+-			 priv->uid_low,
+-			 msg_id,
+-			 buf,
+-			 g_task_get_cancellable (task),
+-			 (GAsyncReadyCallback)sensor_open_ready,
+-			 task);
++	priv->open_timeout_id = g_timeout_add_seconds (OPEN_REPLY_TIMEOUT_S, sensor_open_timeout, self);
++
++	send_enable (self, (GAsyncReadyCallback)sensor_open_ready, g_object_ref (self));
+ }
+ 
+ gboolean
+@@ -290,6 +372,7 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+ 	gboolean attributes_populated = FALSE;
+ 	gboolean mount_matrix_attribute_populated = FALSE;
+ 	GError *error = NULL;
++	GTask *task = NULL;
+ 
+ 	priv = ssc_sensor_get_instance_private (ctx->sensor);
+ 
+@@ -478,12 +561,10 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+ 		g_debug ("  sample-rate: %f Hz", config_msg->has_sample_rate ? config_msg->sample_rate : 0.0);
+ 
+ 		/* Configuration updated, complete task and stop listening */
+-		if (ctx->task) {
+-			g_signal_handler_disconnect (self, priv->report_id);
+-			priv->report_id = 0;
+-			g_task_return_boolean (ctx->task, TRUE);
+-			g_clear_object (&ctx->task);
+-			g_slice_free (ReportReceivedContext, ctx);
++		task = open_pending_take (ctx->sensor);
++		if (task) {
++			g_task_return_boolean (task, TRUE);
++			g_object_unref (task);
+ 		}
+ 
+ 		ssc_config_response__free_unpacked (config_msg, NULL);
+@@ -497,12 +578,10 @@ report_received (SSCClient *self, guint32 msg_id, guint64 uid_high, guint64 uid_
+ 	} else if (uid_high == priv->uid_high && uid_low == priv->uid_low && (msg_id == SSC_MSG_REPORT_MEASUREMENT || msg_id == SSC_MSG_REPORT_MEASUREMENT_PROXIMITY)) {
+ 		g_debug ("Measurement received for '%s' sensor (%" G_GUINT64_FORMAT " %" G_GUINT64_FORMAT "), assuming enabled", priv->data_type, priv->uid_high, priv->uid_low);
+ 
+-		if (ctx->task) {
+-			g_signal_handler_disconnect (self, priv->report_id);
+-			priv->report_id = 0;
+-			g_task_return_boolean (ctx->task, TRUE);
+-			g_clear_object (&ctx->task);
+-			g_slice_free (ReportReceivedContext, ctx);
++		task = open_pending_take (ctx->sensor);
++		if (task) {
++			g_task_return_boolean (task, TRUE);
++			g_object_unref (task);
+ 		}
+ 	}
+ }

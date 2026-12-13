@@ -219,7 +219,7 @@ update cannot change it under the running kernel.
 | Patches | Package | Without them |
 |---|---|---|
 | `hexagonrpc-da7a374-0001-map-registry-dir.patch` | [hexagonrpc](https://github.com/linux-msm/hexagonrpc) at da7a374, not packaged: build with meson, `--prefix=/usr/local` (installs `hexagonrpcd` and its systemd units) | no sensors (the sensor DSP cannot read its registry) |
-| `libssc-0.4.4-000{1,2,3}-*.patch` | libssc 0.4.4 (`/usr/lib/libssc.so.2`) | light sensor values wrong, sensor events wake the tablet from standby, iio-sensor-proxy can crash |
+| `libssc-0.4.4-000{1..4}-*.patch` | libssc 0.4.4 (`/usr/lib/libssc.so.2`) | light sensor values wrong, sensor events wake the tablet from standby, iio-sensor-proxy can crash, or hang at 100 % of a CPU core when a sensor does not answer after boot |
 | `libcamera-0.7.2-000{1..4}-*.patch` | libcamera 0.7.2 (`libcamera.so`, soft-ISP IPA) | wrong gain/black level for the Samsung sensors, slow auto exposure, colour cast from clipped pixels |
 | `ksystemstats-6.8.3-0001-adreno-gpu.patch` | ksystemstats 6.8.3 (only `ksystemstats_plugin_gpu.so`) | no GPU usage in System Monitor |
 | `powerdevil-6.8.4-0001-charge-to-100-once.patch` | powerdevil 6.8.4 (battery applet) | no "Charge to 100% Once" button in the battery popup |
