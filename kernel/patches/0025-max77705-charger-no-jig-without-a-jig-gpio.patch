@@ -1,0 +1,33 @@
+From: Galaxy Tab S7+ bring-up
+Subject: [PATCH 0025] power: max77705-charger: no jig without a jig GPIO
+
+The Galaxy Tab S7+ DT has fuelgauge,jig_low_active but no
+fuelgauge,jig_gpio. parse_dt falls back to jig_gpio = 0, init then reads
+!gpio_get_value(0) = 1 ("max77705_charger_initialize jig_gpio = 1" at
+every boot) and sets REG_FGSRC, so the fuel gauge measures VSYS instead of
+the battery.
+
+With the charger attached and charging stopped, VCELL reads about 4.36 V
+at any state of charge and VFSOC climbs over FullSocThr. FullCapRep fell
+from 7688 to 5792 mAh on 2026-12-09, only while attached to a USB port.
+
+diff --git a/drivers/samsung/battery/max77705_charger.c b/drivers/samsung/battery/max77705_charger.c
+index c60b634ca..4199d202f 100644
+--- a/drivers/samsung/battery/max77705_charger.c
++++ b/drivers/samsung/battery/max77705_charger.c
+@@ -1070,7 +1070,14 @@ static void max77705_charger_initialize(struct max77705_charger_data *charger)
+ 	max77705_update_reg(charger->i2c, MAX77705_CHG_REG_CNFG_07,
+ 			    MAX77705_CHG_FMBST, CHG_CNFG_07_REG_FMBST_MASK);
+ 
+-	if (charger->jig_low_active)
++	/*
++	 * parse_dt sets jig_gpio to 0 when the board has none. Reading GPIO 0
++	 * instead (inverted with jig_low_active) reports a jig that is not
++	 * there, and FGSRC then makes the fuel gauge measure VSYS, not VBATT.
++	 */
++	if (!charger->jig_gpio)
++		jig_gpio = 0;
++	else if (charger->jig_low_active)
+ 		jig_gpio = !gpio_get_value(charger->jig_gpio);
+ 	else
+ 		jig_gpio = gpio_get_value(charger->jig_gpio);

@@ -18611,8 +18611,8 @@ diff -uNr a/drivers/samsung/battery/include/sec_dual_battery.h b/drivers/samsung
 +#endif /* __SEC_DUAL_BATTERY_H */
 diff -uNr a/drivers/samsung/battery/max77705_charger.c b/drivers/samsung/battery/max77705_charger.c
 --- a/drivers/samsung/battery/max77705_charger.c	1970-01-01 01:00:00.000000000 +0100
-+++ b/drivers/samsung/battery/max77705_charger.c	2026-12-06 23:31:00.000000000 +0100
-@@ -0,0 +1,3225 @@
++++ b/drivers/samsung/battery/max77705_charger.c	2026-12-13 22:58:00.000000000 +0100
+@@ -0,0 +1,3232 @@
 +/*
 + *  max77705_charger.c
 + *  Samsung max77705 Charger Driver
@@ -19685,7 +19685,14 @@ diff -uNr a/drivers/samsung/battery/max77705_charger.c b/drivers/samsung/battery
 +	max77705_update_reg(charger->i2c, MAX77705_CHG_REG_CNFG_07,
 +			    MAX77705_CHG_FMBST, CHG_CNFG_07_REG_FMBST_MASK);
 +
-+	if (charger->jig_low_active)
++	/*
++	 * parse_dt sets jig_gpio to 0 when the board has none. Reading GPIO 0
++	 * instead (inverted with jig_low_active) reports a jig that is not
++	 * there, and FGSRC then makes the fuel gauge measure VSYS, not VBATT.
++	 */
++	if (!charger->jig_gpio)
++		jig_gpio = 0;
++	else if (charger->jig_low_active)
 +		jig_gpio = !gpio_get_value(charger->jig_gpio);
 +	else
 +		jig_gpio = gpio_get_value(charger->jig_gpio);
