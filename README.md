@@ -46,7 +46,7 @@ standby is off by default (it can be turned on, but it costs battery). See
 | [kernel/](kernel/) | patches against v7.3-rc7 (one combined patch, plus topic patches `0001`-`0021` for review), kernel config, device tree, the built-in initramfs |
 | [uefi/](uefi/) | the `gts7xlPkg` platform package for [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) |
 | [rootfs/](rootfs/) | script that builds the Arch Linux ARM `userdata` image, and the device configuration overlay (services, udev rules, standby hooks, audio bring-up, ...; [overview](rootfs/README.md)) |
-| [userspace/](userspace/) | patches for libssc, libcamera, ksystemstats, hexagonrpc, FFmpeg |
+| [userspace/](userspace/) | patches for libssc, libcamera, ksystemstats, powerdevil, hexagonrpc, FFmpeg |
 | [vaapi-msm/](vaapi-msm/) | VA-API driver for the SM8250 video decoder (bridges to its V4L2 stateful interface) |
 | [tools/](tools/) | firmware extraction, speaker calibration packer, ESP image, GPS runtime ([gnss/](tools/gnss/)), deployment and test scripts |
 | [docs/](docs/) | installation, firmware, building, known issues |

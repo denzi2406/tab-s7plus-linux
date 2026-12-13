@@ -1,0 +1,2 @@
+what=battery popup: charge to 100 % once
+verify=usr/lib/qt6/plugins/plasma/applets/org.kde.plasma.battery.so g.t.s.7.-.c.h.a.r.g.e.-.f.u.l.l

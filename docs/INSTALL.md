@@ -157,6 +157,9 @@ Then:
 
 The battery stops charging at 80 % (`gts7-charge-limit`; change it in
 System Settings → Power Management, or set `charge_control_end_threshold`).
+For a single full charge, use "Charge to 100% Once" in the battery popup
+(needs the patched powerdevil, see
+[BUILDING.md](BUILDING.md#userspace-patches)).
 
 ## Updating the kernel
 

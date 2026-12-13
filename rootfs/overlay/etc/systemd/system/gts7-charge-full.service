@@ -1,0 +1,11 @@
+# Started and stopped by the button in KDE's battery popup. Not enabled at boot.
+[Unit]
+Description=Galaxy Tab S7+: charge to 100 %% once, then restore the limit
+After=gts7-charge-limit.service
+
+[Service]
+Type=exec
+RuntimeDirectory=gts7-charge-full
+ExecStart=/usr/local/sbin/gts7-charge-full run
+# also after a crash or a stop
+ExecStopPost=/usr/local/sbin/gts7-charge-full restore

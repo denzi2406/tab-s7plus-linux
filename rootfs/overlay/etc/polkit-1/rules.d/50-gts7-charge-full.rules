@@ -1,0 +1,10 @@
+// Galaxy Tab S7+: the "charge to 100 % once" button works without a password.
+// Only this one service, only start and stop.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "gts7-charge-full.service" &&
+        (action.lookup("verb") == "start" || action.lookup("verb") == "stop") &&
+        subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

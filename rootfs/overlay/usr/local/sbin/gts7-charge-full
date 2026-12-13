@@ -1,0 +1,91 @@
+#!/bin/sh
+# Galaxy Tab S7+: charge to 100 % a single time, then put the usual limit back.
+#
+#   gts7-charge-full status    "active <limit>" or "idle <limit>" (no root needed)
+#   gts7-charge-full run       (gts7-charge-full.service) lift the limit and wait
+#   gts7-charge-full restore   (service, whenever it stops) put the limit back
+#
+# The button in KDE's battery popup starts and stops the service. It ends
+#  - when the battery is full,
+#  - when the charger has been unplugged for a minute (pressed on battery, it
+#    waits for the charger first),
+#  - when it is stopped, or the limit is changed elsewhere (KDE's settings).
+# After a reboot gts7-charge-limit.service sets the usual limit anyway.
+P=${GTS7_PSY:-/sys/class/power_supply}
+B=$P/battery
+START=$B/charge_control_start_threshold
+END=$B/charge_control_end_threshold
+S=${GTS7_RUN:-/run/gts7-charge-full}/limit	# the limit to put back: "start end"
+POLL=${GTS7_POLL:-20}	# s
+UNPLUGGED=3		# polls without a charger before giving up
+IDLE_MA=100		# below this current no charging is going on
+IDLE=3			# ... for that many polls
+TOPUP=360		# polls in "Full" at most (2 h)
+
+on_charger() {	# the cable inputs only: the charger chip says "online" on battery too
+	local i
+	for i in ac usb wireless; do
+		[ "$(cat $P/$i/online 2>/dev/null)" = 1 ] && return 0
+	done
+	return 1
+}
+
+run() {
+	local end lifted seen=0 off=0 idle=0 full=0 ma
+	end=$(cat $END) || exit 1
+	if [ "$end" -le 0 ] || [ "$end" -ge 100 ]; then
+		echo "no charge limit is set, nothing to do"
+		exit 0
+	fi
+	echo "$(cat $START) $end" > "$S" || exit 1
+	echo 100 > $END || exit 1
+	lifted=$(cat $END)
+	echo "limit lifted once (usually $end %), battery at $(cat $B/capacity) %"
+	while sleep "$POLL"; do
+		if [ "$(cat $END)" != "$lifted" ]; then
+			echo "the limit was changed elsewhere, leaving it alone"
+			rm -f "$S"
+			exit 0
+		fi
+		if on_charger; then
+			seen=1 off=0
+		elif [ $seen = 1 ]; then
+			off=$((off + 1))
+			[ $off -ge $UNPLUGGED ] && { echo "unplugged at $(cat $B/capacity) %"; exit 0; }
+			continue
+		else
+			continue
+		fi
+		# The driver says "Full" as soon as the displayed level is 100 %, while
+		# it still charges with 2-3 A ("Additional"). It is really done when
+		# the current has stopped too. current_avg is in mA here.
+		if [ "$(cat $B/status)" = Full ]; then
+			full=$((full + 1))
+			ma=$(cat $B/current_avg)
+			[ "$ma" -lt $IDLE_MA ] && idle=$((idle + 1)) || idle=0
+			[ $idle -ge $IDLE ] && { echo "full"; exit 0; }
+			[ $full -ge $TOPUP ] && { echo "full (still $ma mA after 2 h)"; exit 0; }
+		else
+			idle=0
+		fi
+	done
+}
+
+restore() {
+	local start end
+	[ -s "$S" ] || exit 0
+	read -r start end < "$S"
+	# changed elsewhere in the meantime (KDE's settings): that one counts
+	[ "$(cat $END)" = 100 ] || { rm -f "$S"; exit 0; }
+	echo "$start" > $START && echo "$end" > $END && rm -f "$S" &&
+		echo "charge limit $(cat $END) %, recharge at $(cat $START) %"
+}
+
+case ${1:-} in
+status)
+	if [ -s "$S" ]; then read -r _ end < "$S"; echo "active $end"
+	else echo "idle $(cat $END)"; fi ;;
+run) run ;;
+restore) restore ;;
+*) echo "usage: gts7-charge-full status|run|restore" >&2; exit 2 ;;
+esac

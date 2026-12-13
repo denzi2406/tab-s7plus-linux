@@ -193,6 +193,27 @@ ln -sf ../gts7-locale-gen.service "$ROOT/etc/systemd/system/multi-user.target.wa
 mkdir -p "$ROOT/etc/systemd/system/timers.target.wants"
 ln -sf /usr/lib/systemd/system/fstrim.timer "$ROOT/etc/systemd/system/timers.target.wants/"
 
+# 4 GB swap file behind the 8 GB zram: with zram alone, systemd-oomd closed
+# programs when memory and swap were both full. Made at the first boot, because
+# mke2fs -d would store a file of zeros with holes, which swapon refuses.
+cat > "$ROOT/etc/systemd/system/gts7-swapfile.service" <<'UNIT'
+[Unit]
+Description=Swap file behind zram (created at the first boot)
+After=gts7-zram.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c '[ -f /swapfile ] || mkswap -U clear --size 4G --file /swapfile'
+ExecStart=/usr/bin/swapon -p 10 /swapfile
+ExecStop=/usr/bin/swapoff /swapfile
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+mkdir -p "$ROOT/etc/systemd/system/multi-user.target.wants"
+ln -sf ../gts7-swapfile.service "$ROOT/etc/systemd/system/multi-user.target.wants/"
+
 # x-systemd.growfs: the image is smaller than userdata (128/256/512 GB models)
 echo "PARTLABEL=userdata  /  ext4  rw,noatime,x-systemd.growfs  0 1" >> "$ROOT/etc/fstab"
 # the ESP (kernel, DTB): mounted only to update them (gts7-trial, docs/INSTALL.md)
@@ -244,7 +265,7 @@ tar -C "$OVERLAY" --exclude=./README.md --owner=0 --group=0 --numeric-owner \
     --mode=go-w -cf - . | tar -C "$ROOT" --no-overwrite-dir -xpf -
 [ -f "$ROOT/etc/sudoers.d/10-wheel" ] && chmod 440 "$ROOT/etc/sudoers.d/10-wheel"
 # Patches for the locally built packages (gts7-update).
-for b in libssc libcamera ksystemstats; do
+for b in libssc libcamera ksystemstats powerdevil; do
     install -m 644 "$REPO/userspace/patches/$b"-*.patch "$ROOT/usr/local/share/gts7-pkg/$b/"
 done
 # Two small watchdog helpers of the overlay, from source (static, aarch64).

@@ -184,8 +184,8 @@ for two small watchdog helpers in `rootfs/src`).
 
 ## Userspace patches
 
-`userspace/patches/` has fixes for Arch packages. libssc, libcamera and
-ksystemstats are built **on the tablet** as normal packages (official Arch
+`userspace/patches/` has fixes for Arch packages. libssc, libcamera,
+ksystemstats and powerdevil are built **on the tablet** as normal packages (official Arch
 recipe plus the patches) into a local repository, `[gts7]`, which pacman
 prefers over the official ones. A plain `pacman -Syu` therefore never puts the
 stock build back. Set it up once, after the desktop packages are installed:
@@ -195,7 +195,7 @@ sudo pacman -S --needed arch-install-scripts git
 sudo gts7-update setup     # build, enable [gts7], install the patched builds
 ```
 
-The first build takes about half an hour and the build area about 4 GB. Builds
+The first build takes about 40 minutes and the build area about 4 GB. Builds
 are limited to three jobs and 2.5 GB of memory, and need 3.5 GB free to start:
 without these limits the compilers can fill the 8 GB and the desktop gets
 closed.
@@ -222,6 +222,7 @@ update cannot change it under the running kernel.
 | `libssc-0.4.4-000{1,2,3}-*.patch` | libssc 0.4.4 (`/usr/lib/libssc.so.2`) | light sensor values wrong, sensor events wake the tablet from standby, iio-sensor-proxy can crash |
 | `libcamera-0.7.2-000{1..4}-*.patch` | libcamera 0.7.2 (`libcamera.so`, soft-ISP IPA) | wrong gain/black level for the Samsung sensors, slow auto exposure, colour cast from clipped pixels |
 | `ksystemstats-6.8.3-0001-adreno-gpu.patch` | ksystemstats 6.8.3 (only `ksystemstats_plugin_gpu.so`) | no GPU usage in System Monitor |
+| `powerdevil-6.8.4-0001-charge-to-100-once.patch` | powerdevil 6.8.4 (battery applet) | no "Charge to 100% Once" button in the battery popup |
 | `ffmpeg-9.1-libreelec-0001-v4l2-drmprime.patch`, `ffmpeg-9.1-0002-v4l2-default-timebase.patch` | a separate FFmpeg 9.1 in `/opt/ffmpeg-v4l2drm`, used only by Firefox (`/usr/local/bin/firefox`) | Firefox decodes H.264/HEVC through VA-API instead (vaapi-msm), or in software |
 
 hexagonrpc and FFmpeg are not packages: build them like their Arch

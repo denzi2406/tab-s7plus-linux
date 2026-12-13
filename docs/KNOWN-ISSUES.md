@@ -37,9 +37,10 @@ State of release 7.3.0-rc7-gts7-64 (December 2026), on one SM-T970.
   ignored while the pen is near. The touch firmware's own palm labels are not
   used yet.
 - **Charging** stops at 80 % (`gts7-charge-limit`). That is a default, not a
-  limitation.
+  limitation. The button in the battery popup that charges to 100 % once
+  (patched powerdevil) has not been through a complete charge yet.
 - **Updates:** use `sudo gts7-update`. The patched packages (libssc, libcamera,
-  ksystemstats) are rebuilt on the tablet when a new version is out
+  ksystemstats, powerdevil) are rebuilt on the tablet when a new version is out
   ([BUILDING.md](BUILDING.md#userspace-patches)). If a patch no longer applies,
   the update stops before changing anything. Other new packages (Mesa, KDE,
   systemd) can still bring their own bugs: `sudo gts7-update rollback`.

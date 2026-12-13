@@ -1,0 +1,138 @@
+diff -Nur a/applets/batterymonitor/BatteryItem.qml b/applets/batterymonitor/BatteryItem.qml
+--- a/applets/batterymonitor/BatteryItem.qml	2026-12-13 01:59:43.466786737 +0100
++++ b/applets/batterymonitor/BatteryItem.qml	2026-12-13 01:59:43.468863970 +0100
+@@ -246,9 +246,20 @@
+ 
+                 visible: root.pluggedIn && root.batteryIsPowerSupply && root.batteryType === "Battery"
+                     && root.chargeStopThreshold > 0 && root.chargeStopThreshold < 100
++                    && !chargeOnce.active
+                 iconSource: "kt-speed-limits" // FIXME good icon
+                 text: i18n("Battery is configured to charge up to approximately %1%.", root.chargeStopThreshold)
+             }
++
++            ChargeOnceItem {
++                id: chargeOnce
++
++                Layout.fillWidth: true
++                Layout.topMargin: Kirigami.Units.smallSpacing
++
++                visible: available && root.batteryIsPowerSupply && root.batteryType === "Battery"
++                pluggedIn: root.pluggedIn
++            }
+         }
+     }
+ }
+diff -Nur a/applets/batterymonitor/ChargeOnceItem.qml b/applets/batterymonitor/ChargeOnceItem.qml
+--- a/applets/batterymonitor/ChargeOnceItem.qml	1970-01-01 01:00:00.000000000 +0100
++++ b/applets/batterymonitor/ChargeOnceItem.qml	2026-12-13 01:59:43.469291834 +0100
+@@ -0,0 +1,99 @@
++/*
++    Galaxy Tab S7+: charge to 100 % a single time, then back to the usual limit.
++    Front end for gts7-charge-full.service (/usr/local/sbin/gts7-charge-full).
++
++    SPDX-License-Identifier: LGPL-2.0-or-later
++*/
++
++import QtQuick
++import QtQuick.Layouts
++import QtQuick.Window
++
++import org.kde.plasma.components as PlasmaComponents3
++import org.kde.plasma.plasma5support as P5Support
++import org.kde.kirigami as Kirigami
++
++ColumnLayout {
++    id: root
++
++    property bool pluggedIn: false
++
++    // whether a limit is set that can be lifted (or is lifted right now)
++    readonly property bool available: active || (limit > 0 && limit < 100)
++    property bool active: false
++    property int limit: 0
++    property bool failed: false
++
++    readonly property string tool: "/usr/local/sbin/gts7-charge-full status"
++    readonly property string service: "gts7-charge-full.service"
++    readonly property bool german: Qt.locale().name.startsWith("de")
++
++    function refresh(): void {
++        exec.connectSource(root.tool);
++    }
++
++    function toggle(): void {
++        failed = false;
++        exec.connectSource(`systemctl --no-ask-password ${active ? "stop" : "start"} ${service}`);
++    }
++
++    spacing: Kirigami.Units.smallSpacing
++
++    P5Support.DataSource {
++        id: exec
++        engine: "executable"
++        connectedSources: []
++        onNewData: (source, data) => {
++            disconnectSource(source);
++            if (source === root.tool) {
++                const [state, limit] = String(data["stdout"] ?? "").trim().split(" ");
++                root.active = state === "active";
++                root.limit = parseInt(limit) || 0;
++            } else {
++                root.failed = data["exit code"] !== 0;
++                root.refresh();
++            }
++        }
++    }
++
++    // only while the popup is open
++    Timer {
++        interval: 2000
++        repeat: true
++        triggeredOnStart: true
++        running: root.Window.visibility !== Window.Hidden
++        onTriggered: root.refresh()
++    }
++
++    PlasmaComponents3.Label {
++        Layout.fillWidth: true
++        visible: root.active || root.failed
++        font: Kirigami.Theme.smallFont
++        color: root.failed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
++        textFormat: Text.PlainText
++        wrapMode: Text.WordWrap
++        text: {
++            if (root.failed) {
++                return root.german ? "Das Ladelimit konnte nicht geändert werden." : "The charge limit could not be changed.";
++            }
++            if (!root.pluggedIn) {
++                return root.german ? `Lädt einmal auf 100 %, sobald das Ladegerät angeschlossen ist. Danach gilt wieder ${root.limit} %.`
++                                   : `Charges to 100% once the charger is connected, then goes back to ${root.limit}%.`;
++            }
++            return root.german ? `Lädt dieses eine Mal auf 100 %. Danach gilt wieder ${root.limit} %.`
++                               : `Charging to 100% this one time, then back to ${root.limit}%.`;
++        }
++    }
++
++    PlasmaComponents3.Button {
++        Layout.fillWidth: true
++        icon.name: root.active ? "dialog-cancel" : "battery-full-charging"
++        text: {
++            if (root.active) {
++                return root.german ? `Abbrechen (zurück auf ${root.limit} %)` : `Cancel (back to ${root.limit}%)`;
++            }
++            return root.german ? "Einmal auf 100 % laden" : "Charge to 100% Once";
++        }
++        onClicked: root.toggle()
++    }
++}
+diff -Nur a/applets/batterymonitor/CMakeLists.txt b/applets/batterymonitor/CMakeLists.txt
+--- a/applets/batterymonitor/CMakeLists.txt	2026-12-13 01:59:43.466828456 +0100
++++ b/applets/batterymonitor/CMakeLists.txt	2026-12-13 01:59:43.468899439 +0100
+@@ -9,6 +9,7 @@
+ plasma_add_applet(org.kde.plasma.battery
+     QML_SOURCES
+         BatteryItem.qml
++        ChargeOnceItem.qml
+         CompactRepresentation.qml
+         InhibitionHint.qml
+         InhibitionItem.qml
