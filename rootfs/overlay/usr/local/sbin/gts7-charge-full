@@ -18,7 +18,7 @@ END=$B/charge_control_end_threshold
 S=${GTS7_RUN:-/run/gts7-charge-full}/limit	# the limit to put back: "start end"
 POLL=${GTS7_POLL:-20}	# s
 UNPLUGGED=3		# polls without a charger before giving up
-IDLE_MA=100		# below this current no charging is going on
+IDLE_UA=100000		# below this current no charging is going on
 IDLE=3			# ... for that many polls
 TOPUP=360		# polls in "Full" at most (2 h)
 
@@ -31,7 +31,7 @@ on_charger() {	# the cable inputs only: the charger chip says "online" on batter
 }
 
 run() {
-	local end lifted seen=0 off=0 idle=0 full=0 ma
+	local end lifted seen=0 off=0 idle=0 full=0 ua
 	end=$(cat $END) || exit 1
 	if [ "$end" -le 0 ] || [ "$end" -ge 100 ]; then
 		echo "no charge limit is set, nothing to do"
@@ -58,13 +58,13 @@ run() {
 		fi
 		# The driver says "Full" as soon as the displayed level is 100 %, while
 		# it still charges with 2-3 A ("Additional"). It is really done when
-		# the current has stopped too. current_avg is in mA here.
+		# the current has stopped too. current_avg is in uA.
 		if [ "$(cat $B/status)" = Full ]; then
 			full=$((full + 1))
-			ma=$(cat $B/current_avg)
-			[ "$ma" -lt $IDLE_MA ] && idle=$((idle + 1)) || idle=0
+			ua=$(cat $B/current_avg)
+			[ "$ua" -lt $IDLE_UA ] && idle=$((idle + 1)) || idle=0
 			[ $idle -ge $IDLE ] && { echo "full"; exit 0; }
-			[ $full -ge $TOPUP ] && { echo "full (still $ma mA after 2 h)"; exit 0; }
+			[ $full -ge $TOPUP ] && { echo "full (still $((ua / 1000)) mA after 2 h)"; exit 0; }
 		else
 			idle=0
 		fi

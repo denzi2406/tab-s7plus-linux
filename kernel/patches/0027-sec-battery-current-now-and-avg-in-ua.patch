@@ -1,0 +1,43 @@
+From: Galaxy Tab S7+ bring-up
+Subject: [PATCH 0027] power: sec_battery: report current_now and current_avg in uA
+
+The power supply ABI wants uA, the driver returned mA, so UPower shows
+0.009 W instead of about 9.5 W. pca9468 reads current_now of the battery
+supply in mA, convert it there.
+
+diff --git a/drivers/samsung/battery/pca9468_charger.c b/drivers/samsung/battery/pca9468_charger.c
+index 241b2552c..6c3b7b892 100644
+--- a/drivers/samsung/battery/pca9468_charger.c
++++ b/drivers/samsung/battery/pca9468_charger.c
+@@ -4239,7 +4239,8 @@ static int get_system_current(struct pca9468_charger *pca9468)
+ 		dev_err(pca9468->dev, "Cannot get battery current from FG\n");
+ 		goto error;
+ 	}
+-	ibat = val.intval;
++	/* the battery supply reports uA */
++	ibat = val.intval / 1000;
+ 
+ 	/* calculate the system current */
+ 	/* get input current */
+diff --git a/drivers/samsung/battery/sec_battery.c b/drivers/samsung/battery/sec_battery.c
+index eefc86c6f..358cc1463 100644
+--- a/drivers/samsung/battery/sec_battery.c
++++ b/drivers/samsung/battery/sec_battery.c
+@@ -7537,13 +7537,15 @@ static int sec_bat_get_property(struct power_supply *psy,
+ 		value.intval = SEC_BATTERY_CURRENT_MA;
+ 		psy_do_property(battery->pdata->fuelgauge_name, get,
+ 			POWER_SUPPLY_PROP_CURRENT_NOW, value);
+-		val->intval = value.intval;
++		/* current value should be in uA */
++		val->intval = value.intval * 1000;
+ 		break;
+ 	case POWER_SUPPLY_PROP_CURRENT_AVG:
+ 		value.intval = SEC_BATTERY_CURRENT_MA;
+ 		psy_do_property(battery->pdata->fuelgauge_name, get,
+ 			POWER_SUPPLY_PROP_CURRENT_AVG, value);
+-		val->intval = value.intval;
++		/* current value should be in uA */
++		val->intval = value.intval * 1000;
+ 		break;
+ 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+ 		val->intval = battery->pdata->battery_full_capacity * 1000;

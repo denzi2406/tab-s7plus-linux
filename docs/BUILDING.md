@@ -27,7 +27,7 @@ patch -p1 < ../tab-s7plus-linux/kernel/patches/gts7-all-changes-vs-v7.3-rc7.patc
 
 `gts7-all-changes-vs-v7.3-rc7.patch` is the authoritative patch: all changes
 in one file (new drivers, device tree, fixes). The numbered patches
-(`0001-…` to `0021-…`) show the individual topics for review. They are not
+(`0001-…` to `0027-…`) show the individual topics for review. They are not
 a series that applies on its own, and some topics (0013 to 0016) are only in
 the combined patch.
 
