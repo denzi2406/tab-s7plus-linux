@@ -30724,8 +30724,8 @@ diff -uNr a/drivers/samsung/battery/sec_adc.c b/drivers/samsung/battery/sec_adc.
 +}
 diff -uNr a/drivers/samsung/battery/sec_battery.c b/drivers/samsung/battery/sec_battery.c
 --- a/drivers/samsung/battery/sec_battery.c	1970-01-01 01:00:00.000000000 +0100
-+++ b/drivers/samsung/battery/sec_battery.c	2026-12-06 23:31:00.000000000 +0100
-@@ -0,0 +1,10568 @@
++++ b/drivers/samsung/battery/sec_battery.c	2026-12-13 22:58:00.000000000 +0100
+@@ -0,0 +1,10572 @@
 +/*
 + *  sec_battery.c
 + *  Samsung Mobile Battery Driver
@@ -35151,13 +35151,16 @@ diff -uNr a/drivers/samsung/battery/sec_battery.c b/drivers/samsung/battery/sec_
 + * Galaxy Tab S7+ on Linux: every polling alarm during suspend is a full
 + * wake-up (no Android-style dark resume), so poll less often while charging
 + * in sleep than the stock 30 s. The charger keeps the limits set while awake.
++ * But the charger watchdog, which only the monitor work clears, stops charging
++ * after about 80 s. So never wait longer than SLEEP_CHARGING_POLL_MAX then.
 + * The same holds for a charger held at the charge limit (not charging, the
 + * system runs from the charger): stock polls every 10 s there.
 + */
++#define SLEEP_CHARGING_POLL_MAX	60
 +static unsigned int sleep_charging_poll = 300;
 +module_param(sleep_charging_poll, uint, 0644);
 +MODULE_PARM_DESC(sleep_charging_poll,
-+		 "Polling interval in seconds while charging or held at the charge limit in suspend (0 = stock interval)");
++		 "Polling interval in seconds in suspend while held at the charge limit, at most 60 while charging (0 = stock interval)");
 +
 +static unsigned int sec_bat_get_polling_time(
 +	struct sec_battery_info *battery)
@@ -35179,7 +35182,8 @@ diff -uNr a/drivers/samsung/battery/sec_battery.c b/drivers/samsung/battery/sec_
 +		if (battery->polling_in_sleep) {
 +			battery->polling_short = false;
 +			if (sleep_charging_poll)
-+				battery->polling_time = sleep_charging_poll;
++				battery->polling_time = min(sleep_charging_poll,
++							    SLEEP_CHARGING_POLL_MAX);
 +		}
 +		break;
 +	case POWER_SUPPLY_STATUS_DISCHARGING:
