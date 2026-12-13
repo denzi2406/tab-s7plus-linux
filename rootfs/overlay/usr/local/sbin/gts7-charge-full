@@ -58,10 +58,11 @@ run() {
 		fi
 		# The driver says "Full" as soon as the displayed level is 100 %, while
 		# it still charges with 2-3 A ("Additional"). It is really done when
-		# the current has stopped too. current_avg is in uA.
+		# the current has stopped too. Not current_avg: it was in mA before
+		# kernel patch 0027, this one is in uA with every driver.
 		if [ "$(cat $B/status)" = Full ]; then
 			full=$((full + 1))
-			ua=$(cat $B/current_avg)
+			ua=$(cat $B/batt_current_ua_avg)
 			[ "$ua" -lt $IDLE_UA ] && idle=$((idle + 1)) || idle=0
 			[ $idle -ge $IDLE ] && { echo "full"; exit 0; }
 			[ $full -ge $TOPUP ] && { echo "full (still $((ua / 1000)) mA after 2 h)"; exit 0; }
