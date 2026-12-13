@@ -12,7 +12,7 @@ groups:
 
 | Area | Files |
 |---|---|
-| Boot, recovery | `gts7-trial` + `gts7-trial-guard.service` (safe test boots), `gts7-rtc-offset` (the PMIC clock cannot be set from Linux: keeps an offset), `gts7-wait-display` (SDDM waits for the msm DRM device), `gts7-kexec` |
+| Boot, recovery | `gts7-trial` + `gts7-trial-guard.service` (safe test boots of a kernel, DTB or single files such as a module), `gts7-rtc-offset` (the PMIC clock cannot be set from Linux: keeps an offset), `gts7-wait-display` (SDDM waits for the msm DRM device), `gts7-kexec` |
 | USB | `gts7-usb-gadget` (NCM network to the PC, 172.16.42.1), `80-gts7-usb-gadget.rules` |
 | Audio | `gts7-audio-start` / `gts7-audio.service` (ADSP → 4× CS35L41 with calibration → sound card), `gts7-audio-rebind` + `91-gts7-adsp-restart.rules` (audio back after an ADSP crash), `gts7-audio-idle` (closes audio devices before standby), ALSA UCM `usr/share/alsa/ucm2/Samsung/gts7xl` |
 | Sensors | `hexagonrpcd-sdsp` drop-in, `gts7-fastrpc` sysusers/tmpfiles/udev, `81-gts7-ssc-accel.rules` (accelerometer mount matrix), `gts7-autobrightness` (stock-like brightness curve), `usr/share/qcom/.../gts7xlwifi` (sensor DSP registry location) |

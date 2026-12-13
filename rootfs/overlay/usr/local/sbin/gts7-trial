@@ -2,6 +2,9 @@
 # Galaxy Tab S7+: automatic fallback for a test boot of a new kernel or DTB.
 #
 #   gts7-trial arm DTB|IMAGE|BOTH  before rebooting into a new file on the ESP
+#   gts7-trial arm FILES <path>... the same for files on the root file system,
+#                                  e.g. one kernel module; each needs its
+#                                  previous version next to it as <path>.PRV
 #   gts7-trial ok                  the test boot works: keep it
 #   gts7-trial check               at boot (gts7-trial-guard.service)
 #
@@ -20,11 +23,24 @@ log() { echo "gts7-trial: $*"; echo "$(date '+%F %T') $*" >> $STATE/log; }
 mkdir -p $STATE
 case "$1" in
 arm)
-	case "$2" in DTB|IMAGE|BOTH) ;; *) echo "usage: $0 arm DTB|IMAGE|BOTH" >&2; exit 2;; esac
-	echo "$2" > $STATE/armed
+	what=$2
+	case "$what" in
+	DTB|IMAGE|BOTH) ;;
+	FILES)
+		shift 2
+		[ $# -gt 0 ] || { echo "arm FILES: no files given" >&2; exit 2; }
+		for f; do
+			case "$f" in /*) ;; *) echo "$f: not an absolute path" >&2; exit 2;; esac
+			[ -f "$f" ] && [ -s "$f.PRV" ] || { echo "$f or $f.PRV is missing" >&2; exit 2; }
+		done
+		printf '%s\n' "$@" > $STATE/files
+		;;
+	*) echo "usage: $0 arm DTB|IMAGE|BOTH | arm FILES <path>..." >&2; exit 2;;
+	esac
+	echo "$what" > $STATE/armed
 	rm -f $STATE/running
 	sync
-	log "armed ($2)"
+	log "armed ($what)"
 	;;
 ok)
 	rm -f $STATE/running $STATE/armed
@@ -44,23 +60,29 @@ check)
 	fi
 	what=$(cat $STATE/running)
 	log "not confirmed: restoring the previous $what"
-	# early in boot the ESP device or vfat may not be ready yet; copying
-	# into the bare mount point would restore nothing
-	for i in $(seq 60); do
-		mountpoint -q /boot/efi || mount /boot/efi 2>/dev/null
-		mountpoint -q /boot/efi && [ -f $ESP/BOOTAA64.PRV ] && break
-		sleep 2
-	done
-	if ! mountpoint -q /boot/efi; then
-		log "ESP not mounted, cannot restore"
-		exit 1
+	if [ "$what" = FILES ]; then
+		while read -r f; do
+			cp -p "$f.PRV" "$f.TMP" && mv "$f.TMP" "$f" || log "cannot restore $f"
+		done < $STATE/files
+	else
+		# early in boot the ESP device or vfat may not be ready yet; copying
+		# into the bare mount point would restore nothing
+		for i in $(seq 60); do
+			mountpoint -q /boot/efi || mount /boot/efi 2>/dev/null
+			mountpoint -q /boot/efi && [ -f $ESP/BOOTAA64.PRV ] && break
+			sleep 2
+		done
+		if ! mountpoint -q /boot/efi; then
+			log "ESP not mounted, cannot restore"
+			exit 1
+		fi
+		case "$what" in
+		DTB|BOTH) cp $ESP/GTS7XL.PRV $ESP/GTS7XL.DTB ;;
+		esac
+		case "$what" in
+		IMAGE|BOTH) cp $ESP/BOOTAA64.PRV $ESP/BOOTAA64.EFI ;;
+		esac
 	fi
-	case "$what" in
-	DTB|BOTH) cp $ESP/GTS7XL.PRV $ESP/GTS7XL.DTB ;;
-	esac
-	case "$what" in
-	IMAGE|BOTH) cp $ESP/BOOTAA64.PRV $ESP/BOOTAA64.EFI ;;
-	esac
 	rm -f $STATE/running
 	sync
 	log "restored, restarting"
@@ -69,7 +91,7 @@ check)
 	echo b > /proc/sysrq-trigger
 	;;
 *)
-	echo "usage: $0 arm DTB|IMAGE|BOTH | ok | check" >&2
+	echo "usage: $0 arm DTB|IMAGE|BOTH | arm FILES <path>... | ok | check" >&2
 	exit 2
 	;;
 esac

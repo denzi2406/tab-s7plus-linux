@@ -89,6 +89,34 @@ feature. **`-stage15` is the complete one.** The base
 See [INSTALL.md](INSTALL.md#updating-the-kernel) (`gts7-trial` boots the new
 kernel once and falls back automatically if it does not come up).
 
+### Rebuild a single module on the tablet
+
+A change in one driver that is a module needs no new kernel.
+`tools/build-module.sh` builds it on the tablet for the running kernel and
+compares the result with the installed one:
+
+```sh
+sudo pacman -S --needed base-devel bc
+tools/build-module.sh ../linux drivers/samsung/sec-gts7-power.ko   # prints the path of the result
+```
+
+Install it with the same fallback as a new kernel. If the boot is not
+confirmed within 5 minutes, or ends in a crash, the old file comes back:
+
+```sh
+M=$(modinfo -n sec_gts7_power)        # as root
+cp -p $M $M.PRV
+install -m 644 <result> $M.TMP && mv $M.TMP $M
+gts7-trial arm FILES $M
+reboot
+# back up and working:
+gts7-trial ok
+```
+
+The release kernel is built with GCC 14, the tablet has a newer GCC. The
+configuration and the data structures are the same. Build the whole kernel if
+a change touches headers that the kernel itself uses.
+
 ## UEFI
 
 The Samsung bootloader (ABL) only boots Android boot images. Its
