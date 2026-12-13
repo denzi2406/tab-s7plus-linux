@@ -7,6 +7,10 @@ fuelgauge,jig_gpio. parse_dt falls back to jig_gpio = 0, init then reads
 every boot) and sets REG_FGSRC, so the fuel gauge measures VSYS instead of
 the battery.
 
+Samsung's device tree has the GPIO (<&tlmm 68 0>, IFC_SENSE_INT_AP), the
+port's does not. Without a jig it reads as "no jig" there, so this gives
+the stock behaviour back. The jig is a factory cable, not needed here.
+
 With the charger attached and charging stopped, VCELL reads about 4.36 V
 at any state of charge and VFSOC climbs over FullSocThr. FullCapRep fell
 from 7688 to 5792 mAh on 2026-12-09, only while attached to a USB port.
